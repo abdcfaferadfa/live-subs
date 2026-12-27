@@ -1,0 +1,120 @@
+import pytest
+
+from livesubs import config
+
+
+def test_defaults():
+    cfg = config.merge({})
+    assert cfg["profile"] == "local" and cfg["draft"] is True and cfg["record"] is False
+    assert cfg["vad"]["merge_gap_ms"] == 400 and cfg["asr"]["mode"] == "dual"
+    assert cfg["profiles"]["local"] == {"final": "sr", "draft": "sr"}
+    assert cfg["profiles"]["gpt"] == {"final": "openai", "draft": "sr", "fallback": "sr"}
+    assert set(cfg["profiles"]) == {"local", "gpt", "realtime"} and set(cfg["backend"]) == {"sr", "openai"}   # 7B 档已删
+    assert cfg["backend"]["sr"]["launch"]["port"] == 8092
+    assert cfg["backend"]["sr"]["params"]["repeat_penalty"] == 1.0
+
+
+def test_override():
+    cfg = config.merge({"profile": "gpt", "vad": {"start_threshold": 0.6}, "overlay": {"zh_font_size": 32}})
+    assert cfg["profile"] == "gpt" and cfg["vad"]["start_threshold"] == 0.6
+    assert cfg["vad"]["pause_ms"] == 400 and cfg["overlay"]["zh_font_size"] == 32
+    assert config.DEFAULTS["profile"] == "local"                     # 默认值没被改
+
+
+def test_lite_is_alias_of_default(tmp_path):
+    # 配置文件里写 lite、命令行给 --profile lite，都当成默认档
+    assert config.merge({"profile": "lite"})["profile"] == "local"
+    p = tmp_path / "config.toml"
+    p.write_text('profile = "gpt"\n', encoding="utf-8")
+    cfg = config.load(p, {"profile": "lite"})
+    assert cfg["profile"] == "local" and cfg["profiles"]["local"] == {"final": "sr", "draft": "sr"}
+    # 自己定义了叫 lite 的档位：用自己的
+    cfg = config.merge({"profile": "lite", "profiles": {"lite": {"final": "openai"}}})
+    assert cfg["profile"] == "lite"
+
+
+def test_unknown_keys_rejected():
+    for bad in ({"nope": 1}, {"vad": {"nope": 1}}, {"backend": {"sr": {"nope": 1}}},
+                {"profiles": {"x": {"nope": "sr"}}}, {"backend": {"sr": {"launch": {"nope": 1}}}}):
+        with pytest.raises(config.ConfigError, match="不认识"):
+            config.merge(bad)
+
+
+def test_wrong_type_rejected():
+    for bad in ({"draft": "yes"}, {"vad": {"pause_ms": "400"}}, {"overlay": {"show_ja": 1}},
+                {"backend": {"sr": {"base_url": 5}}}):
+        with pytest.raises(config.ConfigError, match="类型不对"):
+            config.merge(bad)
+
+
+def test_bad_values_rejected():
+    with pytest.raises(config.ConfigError):
+        config.merge({"profile": "nothere"})
+    with pytest.raises(config.ConfigError):
+        config.merge({"asr": {"mode": "triple"}})
+    with pytest.raises(config.ConfigError):
+        config.merge({"vad": {"hard_flush_secs": 5}})
+    with pytest.raises(config.ConfigError):
+        config.merge({"profiles": {"mine": {"final": "ghost"}}})
+
+
+def test_custom_backend_and_profile():
+    cfg = config.merge({
+        "profile": "mine",
+        "backend": {"gemma": {"base_url": "http://127.0.0.1:9000/v1", "prompt_style": "generic"}},
+        "profiles": {"mine": {"final": "gemma", "draft": "sr", "fallback": "sr"}}})
+    assert cfg["profiles"]["mine"]["final"] == "gemma"
+
+
+def test_load_file_and_cli_overrides(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('profile = "gpt"\n[vad]\npause_ms = 500\n', encoding="utf-8")
+    cfg = config.load(p, {"profile": "local", "draft": False, "record": None})
+    assert cfg["profile"] == "local" and cfg["draft"] is False and cfg["vad"]["pause_ms"] == 500
+    p.write_text("profile = \n", encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="格式有错"):
+        config.load(p)
+
+
+def test_write_default_roundtrip(tmp_path):
+    p = tmp_path / "c" / "config.toml"
+    assert config.write_default(p) is True
+    assert config.write_default(p) is False
+    assert config.load(p) == config.merge({})
+
+
+def test_shift_ports():
+    cfg = config.merge({})
+    config.shift_ports(cfg, 10)
+    assert cfg["backend"]["sr"]["launch"]["port"] == 8102
+    assert cfg["backend"]["sr"]["base_url"] == "http://127.0.0.1:8102/v1"
+    assert cfg["backend"]["openai"]["base_url"] == "https://api.openai.com/v1"
+
+
+def test_launch_and_params_merge_one_level_deep():
+    cfg = config.merge({"backend": {"sr": {"launch": {"port": 9000}, "params": {"max_tokens": 80}}}})
+    launch = cfg["backend"]["sr"]["launch"]
+    assert launch["port"] == 9000 and launch["ctx"] == 2048 and launch["model"].endswith(".gguf")
+    assert cfg["backend"]["sr"]["params"]["max_tokens"] == 80 and cfg["backend"]["sr"]["params"]["top_k"] == 1
+    with pytest.raises(config.ConfigError, match="launch"):
+        config.merge({"backend": {"mine": {"base_url": "http://127.0.0.1:9/v1", "launch": {"port": 9}}}})
+
+
+def test_vad_ranges_checked():
+    for bad in ({"start_threshold": 1.5}, {"end_threshold": 0.0}, {"start_threshold": 0.3, "end_threshold": 0.4},
+                {"pause_ms": 0}, {"merge_gap_ms": -1}):
+        with pytest.raises(config.ConfigError):
+            config.merge({"vad": bad})
+
+
+def test_realtime_url_must_be_tls_unless_loopback():
+    import pytest as _pytest
+    for bad in ("ws://localhost.example.invalid/x", "ws://api.openai.com/x", "http://x", "wss://user:pw@host/x"):
+        with _pytest.raises(config.ConfigError):
+            config.merge({"realtime": {"url": bad}})
+    config.merge({"realtime": {"url": "ws://127.0.0.1:1234/x"}})
+    assert config.merge({})["realtime"]["max_sessions_per_minute"] == 6
+    with _pytest.raises(config.ConfigError):
+        config.merge({"realtime": {"max_sessions_per_minute": 0}})
+    with _pytest.raises(config.ConfigError):
+        config.merge({"realtime": {"max_minutes_per_day": float("nan")}})

@@ -1,0 +1,23 @@
+# 模型、虚拟环境、编译产物都不进仓库
+models/
+.venv/
+bin/syscap
+bin/asrd
+bin/overlay
+proto/capture/syscap
+proto/apple-asr/applestream
+proto/apple-asr/applestt
+proto/overlay/overlay
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+*.o
+.DS_Store
+
+# 测试用的软链接（指向主目录的虚拟环境和模型）
+.venv
+models
+
+# Claude Code 的工作目录
+.claude/

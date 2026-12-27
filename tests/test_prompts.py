@@ -1,0 +1,46 @@
+import pytest
+
+from livesubs.translate import prompts
+
+CTX = [("一句目", "第一句"), ("二句目", "第二句")]
+
+
+HEAD = ("【背景信息】\n这是实时语音字幕翻译：结合上下文与上一版译文，尽量沿用仍然正确的前缀；"
+        "进行中可输出半句且不猜后文，本句结束时补全结尾。\n\n")
+TAIL = "请结合背景信息将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释。\n\n【待翻译文本】\n"
+
+
+def test_stream_full():
+    m = prompts.build("hymt_stream", "今日はいい", CTX, prev_zh="今天", final=False)
+    assert m[0]["content"] == (HEAD + "前文上下文：\n一句目\n二句目\n\n" + "上一版译文：\n今天\n\n"
+                               + "状态：进行中\n\n" + TAIL + "今日はいい")
+
+
+def test_stream_no_context_no_prev():
+    m = prompts.build("hymt_stream", "今日はいい", final=False)
+    assert m[0]["content"] == HEAD + "状态：进行中\n\n" + TAIL + "今日はいい"
+
+
+def test_stream_final_state():
+    m = prompts.build("hymt_stream", "今日はいい天気ですね。", CTX, final=True)
+    assert m[0]["content"] == (HEAD + "前文上下文：\n一句目\n二句目\n\n" + "状态：本句结束\n\n" + TAIL
+                               + "今日はいい天気ですね。")
+    assert len(m) == 1 and m[0]["role"] == "user"
+
+
+def test_generic():
+    m = prompts.build("generic", "今日はいい天気ですね。", CTX)
+    assert m[0]["role"] == "system"
+    assert m[0]["content"].startswith("你是实时字幕翻译。输入是日语语音识别的结果")
+    assert m[0]["content"].endswith("- 如果当前句是无意义的乱码，输出空。")
+    assert m[1] == {"role": "user", "content":
+                    "【前文】\n一句目 ⇒ 第一句\n二句目 ⇒ 第二句\n\n【当前句】\n今日はいい天気ですね。"}
+    m = prompts.build("generic", "こんにちは")
+    assert m[1]["content"] == "【当前句】\nこんにちは"
+
+
+def test_unknown_style():
+    with pytest.raises(ValueError):
+        prompts.build("nope", "x")
+    with pytest.raises(ValueError):
+        prompts.build("hymt", "x")          # 7B 的格式已经删掉了

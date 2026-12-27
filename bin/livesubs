@@ -1,0 +1,8 @@
+#!/bin/bash
+# live-subs 入口。用法：livesubs start | stop | status | doctor | setup
+ROOT="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)"
+if [ ! -x "$ROOT/.venv/bin/python" ]; then
+  echo "还没安装。请先运行：$ROOT/install.sh"
+  exit 1
+fi
+cd "$ROOT" && exec "$ROOT/.venv/bin/python" -m livesubs "$@"

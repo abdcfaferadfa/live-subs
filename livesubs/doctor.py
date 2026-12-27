@@ -1,0 +1,185 @@
+"""启动前检查 + 自检。"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import config as config_mod
+from . import paths, procs
+
+
+def needed_backends(cfg: dict, draft: bool = True) -> list[str]:
+    """这个档位启动时就要开着的后端。"""
+    prof = cfg["profiles"][cfg["profile"]]
+    names = [prof["final"]]
+    fin_local = "launch" in cfg["backend"][prof["final"]]
+    if prof.get("draft") and (draft or not fin_local):
+        names.append(prof["draft"])
+    return list(dict.fromkeys(names))
+
+
+def model_check(cfg: dict, name: str) -> str | None:
+    launch = cfg["backend"][name].get("launch")
+    if not launch:
+        return None
+    model = Path(launch["model"])
+    if not model.is_absolute():
+        model = paths.ROOT / model
+    want = config_mod.MODEL_SIZES.get(model.name)
+    url = config_mod.MODEL_URLS.get(model.name, "<下载地址>")
+    fix = f"重新下载：curl -L -C - -o '{model}' '{url}'（或者运行 ./install.sh）"
+    if not model.exists():
+        return f"翻译模型文件不存在：{model}。{fix}"
+    size = model.stat().st_size
+    if want and size != want:
+        return f"翻译模型文件不完整：{model}（{size} 字节，应为 {want}）。{fix}"
+    return None
+
+
+def asr_pack_installed(locale: str) -> bool | None:
+    asrd = paths.BIN / "asrd"
+    if not asrd.exists():
+        return None
+    try:
+        return subprocess.run([str(asrd), locale, "--check"], timeout=30).returncode == 0
+    except Exception:
+        return None
+
+
+def websockets_problem() -> str | None:
+    """realtime 档连 OpenAI 要用 websockets 这个 Python 包（15 以上）。缺了 / 太旧就返回给用户看的话。"""
+    try:
+        import websockets
+    except ImportError:
+        return ("缺少 websockets 这个 Python 包，realtime 档（实时同传）用不了。"
+                "请重新运行 ./install.sh 把它装上")
+    ver = str(getattr(websockets, "__version__", "") or "")
+    try:
+        major = int(ver.split(".")[0])
+    except ValueError:
+        return None
+    if major < 15:
+        return f"websockets 这个 Python 包太旧了（现在是 {ver}，realtime 档要 15 以上）。请重新运行 ./install.sh"
+    return None
+
+
+def preflight(cfg: dict, file_mode: bool = False, no_overlay: bool = False, draft: bool = True,
+              check_ports: bool = True) -> tuple[list[str], list[str]]:
+    """返回 (不能启动的原因, 警告)。"""
+    errors: list[str] = []
+    warnings: list[str] = []
+    need_bins = ["asrd"] + ([] if file_mode else ["syscap"]) + ([] if no_overlay else ["overlay"])
+    for b in need_bins:
+        if not (paths.BIN / b).exists():
+            errors.append(f"还没编译 {b}。请先运行 ./install.sh（或 livesubs setup）")
+    if file_mode and not shutil.which("ffmpeg"):
+        errors.append("没找到 ffmpeg，请先运行 brew install ffmpeg")
+    if cfg["profile"] == "realtime":
+        msg = websockets_problem()      # 不先查的话，缺包会被当成「连不上」悄悄退回 gpt 档
+        if msg:
+            errors.append(msg)
+    names = needed_backends(cfg, draft)
+    if any("launch" in cfg["backend"][n] for n in names) and not shutil.which("llama-server"):
+        errors.append("没找到 llama-server，请先运行 brew install llama.cpp")
+    for n in names:
+        msg = model_check(cfg, n)
+        if msg:
+            errors.append(msg)
+        launch = cfg["backend"][n].get("launch")
+        if launch and check_ports and procs.port_in_use(launch["port"]):
+            errors.append(f"{launch['port']} 端口被别的程序占着（{procs.port_owner(launch['port'])}）。"
+                          "请关掉它，或在配置里换端口")
+    if (paths.BIN / "asrd").exists():
+        ok = asr_pack_installed(cfg["asr"]["locale"])
+        if ok is False:
+            errors.append("日语语音包没装。请先运行 livesubs setup（会下载苹果的日语语音包）")
+    return errors, warnings
+
+
+def run_doctor(cfg: dict, gpt: bool = False, realtime: bool = False) -> int:
+    ok_all = True
+
+    def line(ok, text, fix=None):
+        nonlocal ok_all
+        mark = "✓" if ok else ("✗" if ok is False else "–")
+        print(f" {mark} {text}")
+        if ok is False:
+            ok_all = False
+            if fix:
+                print(f"     怎么修：{fix}")
+
+    print("live-subs 自检")
+    for b in ("syscap", "asrd", "overlay"):
+        line((paths.BIN / b).exists(), f"程序 {b}", "运行 ./install.sh")
+    line(bool(shutil.which("llama-server")), "llama-server（跑本地翻译模型）", "brew install llama.cpp")
+    line(bool(shutil.which("ffmpeg")), "ffmpeg（--file 模式要用）", "brew install ffmpeg")
+    local_names = [n for n, b in cfg["backend"].items() if "launch" in b]
+    for name in local_names:
+        msg = model_check(cfg, name)
+        line(msg is None, f"翻译模型 {name}" + ("" if msg is None else f"：{msg}"))
+    pack = asr_pack_installed(cfg["asr"]["locale"])
+    line(pack, "苹果日语语音包", "运行 livesubs setup")
+    running = procs.engine_pid()
+    for name in local_names:
+        launch = cfg["backend"][name]["launch"]
+        busy = procs.port_in_use(launch["port"])
+        if busy and running:
+            line(True, f"端口 {launch['port']}：字幕服务自己在用")
+        else:
+            line(not busy, f"端口 {launch['port']} 空闲" if not busy else
+                 f"端口 {launch['port']} 被占（{procs.port_owner(launch['port'])}）", "关掉占用的程序，或在配置里换端口")
+    mem = procs.memory_status()
+    w = procs.memory_tight(mem)
+    print(f" {'!' if w else '✓'} 内存：空闲 {mem['free_pct']}%，交换内存已用 {mem['swap_used_gb']} GB"
+          + ("（偏紧：字幕可能变慢，可以先关掉几个不用的程序）" if w else ""))
+    n = len(procs.orphans())
+    line(n == 0, "没有上次遗留的进程" if n == 0 else f"上次没关干净，还有 {n} 个遗留进程", "运行 livesubs stop")
+    if running:
+        print(" – 抓声音自测：字幕服务正在运行，跳过（看 livesubs status）")
+    elif (paths.BIN / "syscap").exists():
+        print("   正在做抓声音自测（会放一声很小的测试音）…")
+        res = procs.capture_selftest()
+        if res.get("ok"):
+            line(True, f"抓声音自测：抓到了（{res['nonzero']} 个非 0 采样点）")
+        else:
+            line(False, "抓声音自测：没抓到声音", res.get("error") or procs.PERMISSION_HELP)
+    from .translate.backend import Backend, load_api_key
+    key = load_api_key(cfg["backend"].get("openai", {}).get("api_key_env", "OPENAI_API_KEY"), paths.OPENAI_ENV)
+    if gpt:
+        if not key:
+            line(False, "GPT：没找到 API key",
+                 f"去 platform.openai.com 建一个 API key（不是 ChatGPT 会员），写进 {paths.OPENAI_ENV}：OPENAI_API_KEY=sk-...")
+        else:
+            from .translate import prompts
+            b = Backend("openai", cfg["backend"]["openai"], api_key=key)
+            try:
+                text, info = b.stream(prompts.build("generic", "今日はいい天気ですね。"), timeout_scale=3)
+                line(True, f"GPT 能用：「{text.strip()}」（{info['total_s']:.2f} 秒）")
+            except Exception as e:
+                line(False, f"GPT 调用失败：{e}", "检查 key、余额，以及配置里 [backend.openai] 的 model 和 params")
+    else:
+        print(f" – GPT key：{'有（livesubs doctor --gpt 可以真调一次试试）' if key else '没有（只用本地模型的话不需要）'}")
+    if realtime:
+        from . import rt_client, rt_usage
+        r = cfg["realtime"]
+        rkey = load_api_key(r["api_key_env"], paths.OPENAI_ENV)
+        ws_msg = websockets_problem()
+        usage = rt_usage.summary(paths.RT_USAGE_FILE, r["price_per_minute"])
+        if usage.get("broken"):
+            line(False, "实时同传：" + usage["broken"], f"rm '{paths.RT_USAGE_FILE}'")
+        if ws_msg:
+            line(False, "实时同传：" + ws_msg, "重新运行 ./install.sh")
+        elif not rkey:
+            line(False, "实时同传：没找到 API key", f"写进 {paths.OPENAI_ENV}：OPENAI_API_KEY=sk-...")
+        else:
+            import time
+            t0 = time.monotonic()
+            ok, reason, detail = rt_client.probe(r, rkey)
+            if ok:
+                line(True, f"实时同传能连上（{r['model']}，握手 {time.monotonic() - t0:.1f} 秒；只握手没发声音，不花钱）")
+            else:
+                line(False, f"实时同传连不上：{rt_client.FATAL_TEXT.get(reason, reason)}（{detail}）",
+                     "检查 key、余额、网络，以及配置里 [realtime] 的 url / model / target_language")
+    print("全部正常。" if ok_all else "有问题，见上面的 ✗。")
+    return 0 if ok_all else 1

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>local.live-subs.syscap</string>
+	<key>CFBundleName</key>
+	<string>syscap</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>live-subs 需要听电脑正在播放的声音，用来生成日语和中文字幕。声音只在本机处理。</string>
+</dict>
+</plist>
