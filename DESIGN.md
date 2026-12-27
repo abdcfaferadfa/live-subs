@@ -292,7 +292,7 @@ Whisper 专用的门槛（`no_speech_prob`、`compression_ratio`、黑名单）v
 | 名字 | 模型 | 端口 | prompt_style | params |
 |---|---|---|---|---|
 | `sr` | `models/Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf`，`-c 2048` | 8092 | `hymt_stream` | `temperature 0, top_k 1, max_tokens 160, cache_prompt true, repeat_penalty 1.0` |
-| `openai` | `gpt-6-luna` | — | `generic` | `temperature 0.2, max_completion_tokens 200, reasoning_effort "none"` |
+| `openai` | `gpt-6.1-terra`（2026-12-27 实测后从 `gpt-6-luna` 换的：盲评 4.65 对 4.30） | — | `generic` | `temperature 0.2, max_completion_tokens 200, reasoning_effort "none"` |
 
 llama-server 启动命令：`llama-server -m <文件> -c <n> -ngl 99 -np 1 --host 127.0.0.1 --port <端口> --no-webui`，就绪判断是 `GET /health` 返回 ok（实测加载 6–7 秒，等待上限 60 秒）。只听 127.0.0.1。端口被占用时直接报错退出，不去碰别人的进程。
 

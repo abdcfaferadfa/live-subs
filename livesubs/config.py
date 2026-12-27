@@ -63,7 +63,7 @@ launch = { model = "models/Hy-MT3-7B-Q4_K_M.gguf", port = 8091, ctx = 4096 }
 [backend.openai]
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
-model = "gpt-6-luna"
+model = "gpt-6.1-terra"
 prompt_style = "generic"
 context_sentences = 6
 first_token_timeout = 3

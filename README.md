@@ -126,7 +126,7 @@ livesubs doctor --gpt          # 先真调一次，看 key 和参数对不对
 livesubs start --profile gpt
 ```
 
-**这一档我没法实测**（没有 key）：配置里写的模型名 `gpt-6-luna` 和参数是按资料填的。`doctor --gpt` 报错的话，打开 `data/config.toml`，改 `[backend.openai]` 里的 `model` 和 `params`。
+**用哪个模型**：默认是 `gpt-6.1-terra`。实测（57 句带识别错字的真实字幕，盲评满分 5）：`gpt-6.1-terra` 4.65 分、没有翻坏的句子，每句中位 1.25 秒，每小时约 $0.24；`gpt-6-luna` 4.30 分，每句 0.9 秒，每小时约 $0.02。想要更快更便宜：打开 `data/config.toml`，把 `[backend.openai]` 里的 `model` 改成 `"gpt-6-luna"`。
 
 GPT 连不上或太慢时会自动换回本地模型，字幕条会提示一句；GPT 恢复后自动切回去。
 
