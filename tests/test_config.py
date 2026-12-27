@@ -155,3 +155,12 @@ def test_old_config_with_hy7_is_accepted():
     cfg = config.merge(old)
     assert cfg["profiles"]["local"]["final"] == "hy7" and config.uses_7b(cfg)
     assert cfg["profiles"]["gpt"] == {"final": "openai", "draft": "sr", "fallback": "hy7"}
+
+
+def test_zh_only_flag_turns_off_japanese_line():
+    from types import SimpleNamespace
+    from livesubs import cli
+    assert cli._section_overrides(SimpleNamespace(set=None, zh_only=True)) == {"overlay": {"show_ja": False}}
+    assert cli._section_overrides(SimpleNamespace(set=None, zh_only=False)) == {}
+    assert cli._section_overrides(SimpleNamespace(set=["overlay.zh_font_size=30"], zh_only=True)) == {
+        "overlay": {"zh_font_size": 30, "show_ja": False}}

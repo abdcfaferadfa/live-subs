@@ -65,7 +65,13 @@ echo "alias livesubs='$HOME/workspace/tools/live-subs/bin/livesubs'" >> ~/.zshrc
 | `--foreground` | 不进后台，日志直接打在终端，按 Ctrl-C 停 |
 | `--reset-position` | 字幕条回到默认位置 |
 
-字幕条可以用鼠标拖到任何地方，下次启动还在那里。
+字幕条可以用鼠标随便摆，下次启动还是你摆好的样子：
+
+- **挪位置**：按住字幕条任意地方（按在字上也行）拖，可以拖到任何一块屏幕上。
+- **字变大变小**：鼠标放在字幕条上滚滚轮，或者在触控板上两指捏合。
+- **变宽变窄**：拖字幕条的左边缘或右边缘。
+- **还原**：双击字幕条，回到默认位置、默认宽度、默认字号。
+- 鼠标停在字幕条上的时候它不会自动消失；每次启动它会先露面 8 秒，方便你摆位置。
 
 ## 3. 第一次用，要不要点权限？
 
@@ -180,7 +186,7 @@ livesubs status                  # 能看到今天已经用了多少分钟、折
 | 默认就用 GPT | `profile = "gpt"` |
 | realtime 档没人说话多久断开 / 每天最多用几分钟 | `[realtime]` 里的 `idle_close_secs`、`max_minutes_per_day` |
 | 字大一点 / 小一点 | `[overlay]` 里的 `ja_font_size`、`zh_font_size` |
-| 只看中文 | `[overlay]` 里 `show_ja = false` |
+| 只看中文、不要日语原文 | 这一次：启动时加 `--zh-only`（如 `livesubs start --profile gpt --zh-only`）。想一直这样：`data/config.toml` 的 `[overlay]` 里写 `show_ja = false` |
 | 字幕条挡住了视频的按钮 | 字幕条淡出（6 秒没有新字幕）以后鼠标会自动穿过它，点得到下面的按钮。想让它显示着的时候也能穿过：`[overlay]` 里 `click_through = true`（但它就拖不动了） |
 | 背景音乐老被当成人声 | `[vad]` 里 `start_threshold = 0.6` |
 | 一直存字幕 | `record = true` |

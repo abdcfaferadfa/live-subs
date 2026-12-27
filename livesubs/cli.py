@@ -60,6 +60,8 @@ def _section_overrides(args) -> dict:
         except ValueError:
             raise config_mod.ConfigError(f"--set 的值不对：{item}（这一项要填数字）")
         out.setdefault(section, {})[name] = v
+    if getattr(args, "zh_only", False):
+        out.setdefault("overlay", {})["show_ja"] = False
     return out
 
 
@@ -421,6 +423,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("start", help="开字幕（后台运行）")
     s.add_argument("--profile", help="档位：local（本地小模型，默认；写 lite 也一样）/ local7b（本地 7B，好一点但卡，要先 ./install.sh --with-7b）/ gpt / realtime（实时同传，按分钟收费）")
     s.add_argument("--no-draft", action="store_true", help="不出半句中文")
+    s.add_argument("--zh-only", action="store_true", help="字幕条只显示中文，不显示日语原文（想一直这样：配置里 [overlay] show_ja = false）")
     s.add_argument("--record", action="store_true", help="把字幕存成 .jsonl 和 .srt")
     s.add_argument("--foreground", action="store_true", help="不进后台，Ctrl-C 停")
     s.add_argument("--file", help="离线模式：读一个音频/视频文件，出双语 .srt")
