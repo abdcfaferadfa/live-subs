@@ -382,6 +382,8 @@ def cmd_setup(args) -> int:
         missing |= r.returncode != 0
     print("5/5 配置文件和测试音")
     wrote = config_mod.write_default(paths.CONFIG_FILE)
+    if paths.OPENAI_ENV.exists():
+        os.chmod(paths.OPENAI_ENV, 0o600)        # key 文件只让自己读
     print(f"  {'写了一份默认配置' if wrote else '配置已存在，没动'}：{paths.CONFIG_FILE}")
     procs.make_selftest_wav()
     print()

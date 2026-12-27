@@ -112,20 +112,23 @@ livesubs/
   doctor.py            自检
 tests/                 见第 11 节
 models/                两个 Hy-MT3 的 gguf（已在）
+data/                  运行时文件：配置、key、状态、日志、字幕记录（不进 git，见 2.2）
 proto/                 原型，保留不动，当参考
 .venv/                 Python 3.12 环境（已在）
 ```
 
 ### 2.2 运行时文件
 
+全部在仓库文件夹里的 `data/` 下（整个 `data/` 被 `.gitignore` 忽略；为什么这样放见第 18 节）。
+
 | 东西 | 位置 |
 |---|---|
-| 配置 | `~/.config/livesubs/config.toml`（没有就用内置默认值；`livesubs setup` 会写一份带注释的） |
-| OpenAI key（可选） | 环境变量 `OPENAI_API_KEY`，或 `~/.config/livesubs/openai.env`（一行 `OPENAI_API_KEY=...`，权限 600）。环境变量优先 |
-| pid、状态、字幕窗位置 | `~/Library/Application Support/livesubs/`：`engine.pid`、`state.json`、`overlay-pos.json` |
-| 日志 | `~/Library/Logs/livesubs/`：`engine.log`、`syscap.log`、`asrd.log`、`overlay.log`、`llama-final.log`、`llama-draft.log`。每个 5 MB 轮换，留 3 份 |
-| 字幕记录（开了才有） | `~/workspace/outputs/live-subs-records/2026-12-27_213045.jsonl` 和同名 `.srt` |
-| 临时文件 | `~/workspace/outputs/live-subs-2026-12/tmp/`（不用 /tmp） |
+| 配置 | `data/config.toml`（没有就用内置默认值；`livesubs setup` 会写一份带注释的） |
+| OpenAI key（可选） | 环境变量 `OPENAI_API_KEY`，或 `data/openai.env`（一行 `OPENAI_API_KEY=...`，权限 600）。环境变量优先 |
+| pid、状态、字幕窗位置、realtime 账本、测试音 | `data/state/`：`engine.pid`、`state.json`、`control.lock`、`overlay-pos.json`、`realtime-usage.json`、`selftest.wav` |
+| 日志 | `data/logs/`：`engine.log`、`syscap.log`、`asrd.log`、`overlay.log`、`llama-final.log`、`llama-draft.log`。每个 5 MB 轮换，留 3 份 |
+| 字幕记录（开了才有） | `data/records/2026-12-27_213045.jsonl` 和同名 `.srt` |
+| `--file` 的结果 | `data/runs/` |
 
 隐私：`engine.log` 默认**不写字幕内容**，只写编号、字数、耗时。字幕内容只进字幕记录文件，而且默认不开。`--debug` 时才把内容写进日志。
 
@@ -459,7 +462,7 @@ user 消息：
 - 前台运行，文件放完、最后一句翻完后自动退出，退出码 0。文件读完后 engine 自己再补 1 秒的 0，保证最后一句能等到「停顿」而定稿。
 - 默认按真实速度放，开字幕窗（但电脑不会出声——这是直接喂文件，不是播放）。
 - 加 `--fast`：尽快喂完，不开字幕窗。给自动测试用。
-- 一定会写结果：`<out>/<文件名>.jsonl`、`.srt`、`.metrics.json`（各项延迟的中位数/90%/最大值、丢了几句及原因、重翻几次）。`--out` 默认是 `~/workspace/outputs/live-subs-2026-12/tmp/runs/`。
+- 一定会写结果：`<out>/<文件名>.jsonl`、`.srt`、`.metrics.json`（各项延迟的中位数/90%/最大值、丢了几句及原因、重翻几次）。`--out` 默认是仓库里的 `data/runs/`。
 - 实时服务在跑时，`--file` 模式自己另起一套（端口 +10：8102），互不影响（多占约 1.4 GB）。
 
 ### 5.2 字幕记录格式
@@ -488,7 +491,7 @@ user 消息：
 **麻烦点**：没权限时系统不报错，只给全是 0 的声音，和「电脑本来就没在放东西」看起来一样。所以 `start` 和 `doctor` 都做一次**抓声音自测**：
 
 1. 启动 `syscap --seconds 2`；
-2. 0.3 秒后用 `afplay -v 0.01` 放一段 1 秒的测试音（音量是 1%，基本听不见；测试音文件由 `setup` 用 ffmpeg 生成，放在 `Application Support/livesubs/selftest.wav`）；
+2. 0.3 秒后用 `afplay -v 0.01` 放一段 1 秒的测试音（音量是 1%，基本听不见；测试音文件由 `setup` 用 ffmpeg 生成，放在 `data/state/selftest.wav`）；
 3. 抓到的数据里有非 0 采样 → 通过。全是 0 → 报「可能没给权限」，打印上面那段「怎么给」。
 
 配置 `capture.selftest = true`，不想每次启动都放那一小声可以关。
@@ -552,13 +555,13 @@ user 消息：
 
 ## 8. 配置文件
 
-`~/.config/livesubs/config.toml`，下面就是全部默认值：
+`data/config.toml`（仓库文件夹里），下面就是全部默认值：
 
 ```toml
 profile = "local"            # local（本地小模型；旧写法 lite 也认） / gpt
 draft = true                 # 是否出半句中文
 record = false               # 是否存字幕记录
-record_dir = "~/workspace/outputs/live-subs-records"
+record_dir = "data/records"   # 相对路径从仓库文件夹算起
 
 [capture]
 selftest = true              # 启动时放一声 1% 音量的测试音检查权限
@@ -907,7 +910,7 @@ show_ja = true               # 关掉就只显示中文
 | 档位 | `local`（默认）改成「定稿和半句都用 `sr`」，就是原来的 `lite`；`lite` 留作别名（`config.PROFILE_ALIASES`），命令行和配置文件里写它都不报错 |
 | `gpt` 档 | `fallback` 从 `hy7` 改成 `sr`。调度逻辑没变，只加了一条：回退就是平时出半句的那个小模型时，GPT 恢复后不关它 |
 | 内存警告 | 启动时不再警告（原来的警告是冲着 7B 的 5.7 GB 去的，`lite` 档本来就不警告）；`doctor` 仍显示内存紧不紧 |
-| 旧配置文件 | `~/.config/livesubs/config.toml` 是 `setup` 写的一整份默认值，里面带着 `[backend.hy7]` 和 `final = "hy7"`。本机那份和旧默认值一字不差，已直接换成新默认值。别的机器上如果留着旧文件，启动会报「配置文件还是旧版的，里面写着已经删除的 7B 模型」，照提示删掉那个文件再 `livesubs setup` 即可 |
+| 旧配置文件 | 配置文件 `config.toml` 是 `setup` 写的一整份默认值，里面带着 `[backend.hy7]` 和 `final = "hy7"`。本机那份和旧默认值一字不差，已直接换成新默认值。别的机器上如果留着旧文件，启动会报「配置文件还是旧版的，里面写着已经删除的 7B 模型」，照提示删掉那个文件再 `livesubs setup` 即可 |
 
 读前面的记录时注意：第 15 节和 16.0–16.2 里的 `local` 都是旧的 7B 档，`lite` 是现在的默认档；7B 的那些数字（3.61 分、整句 1.84 秒、5.7 GB）只是历史对比。
 
@@ -1024,3 +1027,31 @@ syscap ──16k PCM──▶ engine 主线程 ──feed(帧, 时间, 有没有
 - L2 里没存成的那几秒最后会记在昨天名下（存盘恢复后一起写进昨天那一格）；算上限时已经算进今天，所以不会多发。
 
 没做的：L4、L5（复查时就定了不做）；L8 的其余几条。
+
+## 18. 运行时文件全部放进仓库的 `data/`（2026-12-27）
+
+用户要求：不要把东西散在系统目录里，所有东西都放在这个仓库文件夹里，删掉文件夹就删干净了。
+
+| 东西 | 以前在哪 | 现在在哪 |
+|---|---|---|
+| 配置、OpenAI key | 用户主目录下的 `.config` 里的 `livesubs/` | `data/config.toml`、`data/openai.env`（权限 600） |
+| pid、状态、锁、字幕窗位置、realtime 账本、测试音 | 用户主目录 `Library` 下「应用支持」里的 `livesubs/` | `data/state/` |
+| 日志 | 用户主目录 `Library` 下「日志」里的 `livesubs/` | `data/logs/` |
+| 字幕记录（`record_dir` 默认值） | `~/workspace/outputs/live-subs-records/` | `data/records/` |
+| `--file` 的结果（`--out` 默认值） | `~/workspace/outputs/live-subs-2026-12/tmp/runs/` | `data/runs/` |
+
+做法：
+
+- 位置都定在 `livesubs/paths.py`：`DATA = <仓库根>/data`，别的都从它往下拼。代码里不再用用户主目录当默认存放位置。
+- `.gitignore` 写的是 `/data/`（开头带斜杠 = 只管仓库根下的那个），不会碰到已经进 git 的 `livesubs/data/silero_vad.onnx`。
+- `record_dir` 默认值写成 `data/records`；用户自己在配置里写别的绝对路径或 `~` 开头的路径仍然照用，写别的相对路径就从仓库文件夹算起（`paths.record_dir`）。
+- 测试用的开关从「换掉用户主目录」改成「换掉 data 目录」：环境变量 `LIVESUBS_DATA_OVERRIDE`。`tests/conftest.py` 在 import 之前就把它指到一个临时文件夹，所以测试不会往真的 `data/` 里写（`tests/test_paths.py` 有一条专门查这个）。
+- `livesubs setup` 会顺手把 `data/openai.env` 的权限改成 600。
+- 三个 Swift 程序本来就不自己挑地方写文件：`overlay` 只写 engine 传给它的位置文件（现在是 `data/state/overlay-pos.json`）和 `--snapshot` 指定的图片；`syscap`、`asrd` 不写文件（日志由 engine 接到 `data/logs/`）。`install.sh`、`build.sh` 只写仓库里的 `.venv/`、`models/`、`bin/`。
+- `--file` 模式接 ffmpeg 报错用的那个临时文件（没有名字、关掉就消失）也改成开在 `data/state/` 里，不用系统的临时目录。
+
+仓库外面还剩下的、改不了的东西（都不是本程序写的文件）：
+
+- **苹果的日语语音包**：由 macOS 自己下载和保管，位置不归我们管。
+- **Homebrew 装的工具**（uv、ffmpeg、llama.cpp）：在 Homebrew 自己的目录里。uv 下载的 Python 和安装包缓存在 uv 自己的缓存目录里。
+- **系统的权限记录**：给终端 App 的「系统音频录制」权限记在系统里。

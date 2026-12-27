@@ -47,7 +47,7 @@ class Cancel:
 
 
 def load_api_key(env_name: str, env_file=None) -> str | None:
-    """环境变量优先，其次 ~/.config/livesubs/openai.env 里的一行 NAME=值。"""
+    """环境变量优先，其次 data/openai.env 里的一行 NAME=值。"""
     if not env_name:
         return None
     v = os.environ.get(env_name)

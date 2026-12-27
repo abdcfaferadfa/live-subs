@@ -492,7 +492,7 @@ class Engine:
             self.out_base = out / stem
             self.recorder = Recorder(out / f"{stem}.jsonl")
         elif self.cfg["record"]:
-            d = Path(os.path.expanduser(self.cfg["record_dir"]))
+            d = paths.record_dir(self.cfg["record_dir"])
             name = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
             self.recorder = Recorder(d / f"{name}.jsonl")
             self.log.info("字幕记录：%s", self.recorder.jsonl_path)

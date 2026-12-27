@@ -19,5 +19,9 @@ __pycache__/
 .venv
 models
 
+# 运行时文件：配置、key、状态、日志、字幕记录（开头的 / = 只管仓库根下这个，不碰 livesubs/data/）
+/data/
+/data
+
 # Claude Code 的工作目录
 .claude/

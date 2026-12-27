@@ -51,7 +51,7 @@ echo "alias livesubs='$HOME/workspace/tools/live-subs/bin/livesubs'" >> ~/.zshrc
 
 | 选项 | 作用 |
 |---|---|
-| `--record` | 把字幕存成文件（`~/workspace/outputs/live-subs-records/` 下的 `.jsonl` 和 `.srt`） |
+| `--record` | 把字幕存成文件（`data/records/` 下的 `.jsonl` 和 `.srt`） |
 | `--no-draft` | 话没说完时不出灰色的「半句中文」（更省电，字幕更稳） |
 | `--foreground` | 不进后台，日志直接打在终端，按 Ctrl-C 停 |
 | `--reset-position` | 字幕条回到默认位置 |
@@ -85,7 +85,7 @@ livesubs start --file 视频或音频文件 --fast
 ```
 
 - 不需要任何权限，电脑不会出声。110 秒的声音大约 10 秒跑完。
-- 结果放在 `~/workspace/outputs/live-subs-2026-12/tmp/runs/`（用 `--out 目录` 可以改）：
+- 结果放在 `data/runs/`（用 `--out 目录` 可以改）：
   - `文件名.srt`：日语 + 中文双语字幕，可以直接拖进播放器；
   - `文件名.jsonl`：每句一行的详细记录；
   - `文件名.metrics.json`：统计。
@@ -101,15 +101,16 @@ GPT 翻得明显更好（离线对比：GPT 4.81 分，本地小模型 3.20 分�
 步骤：
 
 ```bash
-mkdir -p ~/.config/livesubs
-echo 'OPENAI_API_KEY=sk-你的key' > ~/.config/livesubs/openai.env
-chmod 600 ~/.config/livesubs/openai.env
+cd ~/workspace/tools/live-subs
+mkdir -p data
+echo 'OPENAI_API_KEY=sk-你的key' > data/openai.env
+chmod 600 data/openai.env          # 只让自己能读
 
 livesubs doctor --gpt          # 先真调一次，看 key 和参数对不对
 livesubs start --profile gpt
 ```
 
-**这一档我没法实测**（没有 key）：配置里写的模型名 `gpt-6-luna` 和参数是按资料填的。`doctor --gpt` 报错的话，打开 `~/.config/livesubs/config.toml`，改 `[backend.openai]` 里的 `model` 和 `params`。
+**这一档我没法实测**（没有 key）：配置里写的模型名 `gpt-6-luna` 和参数是按资料填的。`doctor --gpt` 报错的话，打开 `data/config.toml`，改 `[backend.openai]` 里的 `model` 和 `params`。
 
 GPT 连不上或太慢时会自动换回本地模型，字幕条会提示一句；GPT 恢复后自动切回去。
 
@@ -146,7 +147,7 @@ livesubs status                  # 能看到今天已经用了多少分钟、折
 |---|---|---|
 | 没人说话就断开 | `idle_close_secs = 45` | 连续 45 秒没有人声就断开连接（断开时不花钱）。再有人说话会自动连上，并把开口前 1.5 秒的声音补发过去，不会丢句首。重连那一下字幕会慢 1–2 秒 |
 | 每天的上限 | `max_minutes_per_day = 240` | 一天最多发 240 分钟声音（约 8 美元）。到了上限自动换成 `gpt` 档的做法，字幕条提示一次 |
-| 记账 | — | 每天用了多少记在 `~/Library/Application Support/livesubs/realtime-usage.json`，`livesubs status` 会显示 |
+| 记账 | — | 每天用了多少记在 `data/state/realtime-usage.json`，`livesubs status` 会显示 |
 
 钱是按「发了多少分钟声音」算的，静音也算，所以才要「没人说话就断开」。
 
@@ -162,7 +163,7 @@ livesubs status                  # 能看到今天已经用了多少分钟、折
 
 ## 6. 配置
 
-文件在 `~/.config/livesubs/config.toml`，每一项都有中文注释。改完要 `livesubs stop` 再 `livesubs start` 才生效。常改的几项：
+文件在 `data/config.toml`，每一项都有中文注释。改完要 `livesubs stop` 再 `livesubs start` 才生效。常改的几项：
 
 | 想要 | 改哪里 |
 |---|---|
@@ -205,10 +206,28 @@ livesubs status                  # 能看到今天已经用了多少分钟、折
 它抓的是电脑放出来的**所有**声音，包括微信、会议里别人说的话。打电话、开会前请 `livesubs stop`。默认不保存任何文字，只有加了 `--record` 才存。
 
 **日志在哪。**
-`~/Library/Logs/livesubs/`。`engine.log` 默认不写字幕内容（只写编号和耗时）；加 `--debug` 才写内容。
+`data/logs/`。`engine.log` 默认不写字幕内容（只写编号和耗时）；加 `--debug` 才写内容。
 
 **想彻底删掉。**
-`livesubs stop`，然后删这几个地方：`~/workspace/tools/live-subs`、`~/.config/livesubs`、`~/Library/Application Support/livesubs`、`~/Library/Logs/livesubs`。没有别的东西装进系统。
+`livesubs stop`，然后把 `~/workspace/tools/live-subs` 这一个文件夹删掉就行——程序自己写的东西全在里面（见下一条）。
+
+**它的文件都放在哪。**
+全部在 `~/workspace/tools/live-subs` 这个文件夹里，不往系统目录里放东西。会变的文件都在里面的 `data/` 下：
+
+| 位置 | 放什么 |
+|---|---|
+| `data/config.toml` | 配置 |
+| `data/openai.env` | OpenAI 的 key（只有自己能读） |
+| `data/state/` | 运行状态、字幕条位置、realtime 档每天用了多少 |
+| `data/logs/` | 日志 |
+| `data/records/` | `--record` 存下来的字幕 |
+| `data/runs/` | `--file` 模式的结果 |
+
+`data/` 不会进 git（key 不会被误传）。另外 `models/` 放翻译模型，`.venv/` 放 Python 环境，也都在这个文件夹里。
+
+只有三样东西不在这个文件夹里，因为它们不归本程序管：苹果的日语语音包（系统自己下载、自己保管）、用 Homebrew 装的工具（uv、ffmpeg、llama.cpp，以及 uv 自己的下载缓存）、系统里记的「系统音频录制」权限。
+
+（老版本把这些文件放在用户主目录的 `.config`、`Library` 和 `~/workspace/outputs/live-subs-records` 里；现在都搬进 `data/` 了。）
 
 ## 8. 它是怎么工作的（想了解再看）
 
@@ -229,4 +248,4 @@ tests/e2e/run_e2e.sh                     # 用测试音频跑 --file 端到端�
 ./build.sh                               # 重新编译 Swift 程序
 ```
 
-目录：`swift/`（三个小程序的源码）、`livesubs/`（主程序）、`tests/`、`proto/`（最早的原型，留作参考）、`models/`（翻译模型，不进 git）。
+目录：`swift/`（三个小程序的源码）、`livesubs/`（主程序）、`tests/`、`proto/`（最早的原型，留作参考）、`models/`（翻译模型，不进 git）、`data/`（配置、key、日志、字幕记录，不进 git）。

@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 PROFILE="${1:-local}"
 B="${BENCH:-$HOME/workspace/outputs/live-subs-2026-12/bench}"
-OUT="${OUT:-$HOME/workspace/outputs/live-subs-2026-12/tmp/runs}"
+OUT="${OUT:-$(pwd)/data/runs}"
 PY=.venv/bin/python
 fail=0
 for c in music_silence news_fleurs yt_interview anime_bgm5db; do

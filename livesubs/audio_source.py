@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 
+from . import paths
+
 FRAME_BYTES = 1024          # 512 个 int16
 FRAME_SECS = 512 / 16000
 ZERO_FRAME = b"\x00" * FRAME_BYTES
@@ -28,7 +30,9 @@ class FileSource:
     def __init__(self, path: str, tail_secs: float = 1.0):
         self.path = path
         # 报错写到临时文件里：用管道的话没人读，报错一多（超过 64 KB）ffmpeg 就会卡住
-        self._err = tempfile.TemporaryFile()
+        # 这个临时文件没有名字、关掉就消失；也放在 data/ 里，不用系统的临时目录
+        paths.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self._err = tempfile.TemporaryFile(dir=paths.STATE_DIR)
         self.proc = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
             stdout=subprocess.PIPE, stderr=self._err)

@@ -36,7 +36,6 @@ class FakeRtp:
 
 @pytest.fixture
 def eng(tmp_path, monkeypatch):
-    monkeypatch.setenv("LIVESUBS_HOME_OVERRIDE", str(tmp_path))
     cfg = config.merge({"profile": "realtime"})
     e = engine.Engine(cfg, {"file": "x.wav"})
     e.overlay = FakeOverlay()
@@ -123,7 +122,7 @@ def test_startup_probe_failure_and_success(eng, monkeypatch, tmp_path):
 def test_no_key_is_a_clear_error(eng, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     from livesubs import paths
-    monkeypatch.setattr(paths, "OPENAI_ENV", paths.CONFIG_DIR / "nope.env")
+    monkeypatch.setattr(paths, "OPENAI_ENV", paths.DATA / "nope.env")
     with pytest.raises(RuntimeError, match="API key"):
         eng._rt_precheck()
 

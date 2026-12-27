@@ -1,4 +1,4 @@
-"""读配置：内置默认值 + ~/.config/livesubs/config.toml 覆盖。不认识的项直接报错。"""
+"""读配置：内置默认值 + 仓库里的 data/config.toml 覆盖。不认识的项直接报错。"""
 from __future__ import annotations
 
 import copy
@@ -12,7 +12,7 @@ DEFAULT_TOML = '''\
 profile = "local"            # local = 本地 1.8B 小模型（默认；旧写法 lite 也认，是同一档） / gpt = OpenAI 翻文字 / realtime = OpenAI 实时同传（声音直接发过去，按分钟收费）
 draft = true                 # 话还没说完时，先出一版灰色的「半句中文」
 record = false               # 是否把字幕存成文件
-record_dir = "~/workspace/outputs/live-subs-records"
+record_dir = "data/records"   # 字幕文件放哪。相对路径从 live-subs 这个文件夹算起；也可以写别的绝对路径
 
 [capture]
 selftest = true              # 启动时放一声 1% 音量的测试音，检查有没有抓声音的权限
