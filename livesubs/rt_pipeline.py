@@ -15,6 +15,8 @@ from .rt_usage import UsageMeter
 
 SPLIT_IDLE_SECS = 6.0          # 半句话挂这么久没有新字就收句（实测一句话中间最长停过 4.4 秒）
 RENDER_EVERY = 0.25
+ONE_SIDED_SECS = 12.0          # 连着这么久只来了一路字（只有中文或只有日语）就报警
+ONE_SIDED_MIN_CHARS = 15       # 另一路至少已经来了这么多字才算数（免得刚开口就报）
 
 
 class RtPipeline:
@@ -37,6 +39,14 @@ class RtPipeline:
         self._shown = None
         self._last_render = 0.0
         self._dirty = False
+        # 排查用的计数：日志里默认不写字幕内容，但两路各来了多少字一定要记，
+        # 不然「只有中文没有日语」这种事过后查不出来
+        self.chars = {"ja": 0, "zh": 0}            # 这次运行累计收到的字数
+        self._sess_chars = {"ja": 0, "zh": 0}      # 这次会话收到的字数
+        self._sess_first = {"ja": None, "zh": None}  # 这次会话里每一路第一个字来的时刻
+        self._sess_start = None
+        self._sess_n = 0
+        self._warned_one_sided = False
 
     def start(self):
         self.client.start()
@@ -55,12 +65,24 @@ class RtPipeline:
             k = ev["k"]
             if len(self.lags[k]) < 5000:
                 self.lags[k].append((self.eng.t - ev["t"]) * 1000)
+            n = len(ev["text"])
+            self.chars[k] += n
+            self._sess_chars[k] += n
+            if self._sess_first[k] is None and n:
+                self._sess_first[k] = now
             for s in self.split[k].feed(ev["text"], ev["t"], now):
                 self._closed(k, s, now)
             self._dirty = True
             self._render(now)
         elif kind == "state":
-            self.state = ev["state"]
+            prev, self.state = self.state, ev["state"]
+            if self.state == "live" and prev != "live":
+                self._sess_n += 1
+                self._sess_chars = {"ja": 0, "zh": 0}
+                self._sess_first = {"ja": None, "zh": None}
+                self._sess_start = time.monotonic()
+            elif prev == "live" and self.state != "live":
+                self._log_session()
         elif kind == "done":
             self.done = True
 
@@ -71,7 +93,43 @@ class RtPipeline:
         if self.eng.debug:
             self.eng.log.info("同传 %s [%.1f-%.1f] %s", "日" if k == "ja" else "中", s.t0, s.t1, s.text)
 
+    def _log_session(self):
+        """一次会话结束：记下两路各收到多少字（不写内容）。"""
+        if self._sess_start is None:
+            return
+        now = time.monotonic()
+        ja, zh = self._sess_chars["ja"], self._sess_chars["zh"]
+
+        def first(k):
+            t = self._sess_first[k]
+            return "没来过" if t is None else f"连上后 {t - self._sess_start:.1f} 秒来第一个字"
+        self.eng.log.info("同传第 %d 次会话收到：日语原文 %d 字（%s），中文译文 %d 字（%s）；这次运行累计 日语 %d 句、中文 %d 句",
+                          self._sess_n, ja, first("ja"), zh, first("zh"), self.counts["ja"], self.counts["zh"])
+        if (ja == 0) != (zh == 0) and max(ja, zh) >= ONE_SIDED_MIN_CHARS:
+            self.eng.log.warning("同传第 %d 次会话只收到了%s，%s一个字都没有（会话长 %.0f 秒）", self._sess_n,
+                                 "中文译文" if ja == 0 else "日语原文", "日语原文" if ja == 0 else "中文译文",
+                                 now - self._sess_start)
+        self._sess_start = None
+
+    def _check_one_sided(self, now: float):
+        """连着的时候只来一路字：当场在日志里报警，并在字幕条上提示一次。"""
+        if self._warned_one_sided or self.state != "live" or self._sess_start is None:
+            return
+        ja, zh = self._sess_chars["ja"], self._sess_chars["zh"]
+        if ja and zh:
+            return
+        have = "zh" if zh else "ja"
+        t0 = self._sess_first[have]
+        if t0 is None or self._sess_chars[have] < ONE_SIDED_MIN_CHARS or now - t0 < ONE_SIDED_SECS:
+            return
+        self._warned_one_sided = True
+        missing = "日语原文" if have == "zh" else "中文译文"
+        self.eng.log.warning("同传：%s已经来了 %d 字、过了 %.0f 秒，%s那一路还一个字都没有",
+                             "中文译文" if have == "zh" else "日语原文", self._sess_chars[have], now - t0, missing)
+        self.eng.overlay.status(f"没有收到{missing}（详情见 data/logs/engine.log）", "warn", 8)
+
     def tick(self, now: float):
+        self._check_one_sided(now)
         for k, sp in self.split.items():
             for s in sp.tick(now):
                 self._closed(k, s, now)
@@ -118,6 +176,7 @@ class RtPipeline:
         from .engine import summarize
         return {"state": self.state, "sessions": self.client.sessions, "sent_secs": round(self.client.sent_secs, 1),
                 "ja_sentences": self.counts["ja"], "zh_sentences": self.counts["zh"],
+                "ja_chars": self.chars["ja"], "zh_chars": self.chars["zh"],
                 "rows": {k: self.counts[k] for k in ("ok", "ja_only", "zh_only")},
                 "dropped_frames": self.client.dropped_frames,
                 "ja_stamp_lag_ms": summarize(self.lags["ja"]), "zh_stamp_lag_ms": summarize(self.lags["zh"])}
