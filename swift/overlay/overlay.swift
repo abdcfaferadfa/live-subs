@@ -6,7 +6,8 @@
 //   {"op":"clear"}
 // stdin 关闭时自己退出。
 // 用法: overlay [--config '<JSON>'] [--pos-file PATH] [--reset-position]
-// 鼠标：按住任意位置拖动（可以跨屏幕）；拖左右两边调宽度；滚轮 / 双指捏合调字号；双击还原。
+// 鼠标：按住任意位置拖动（可以跨屏幕）；拖右上角的小把手整体放大缩小；拖左右两边调宽度；
+//       滚轮 / 双指捏合调字号；双击还原。
 import AppKit
 
 // ---------- 配置 ----------
@@ -62,7 +63,9 @@ final class SubPanel: NSPanel {
 /// 不用系统的「按背景拖窗口」：那个在文字上拖不动，字幕一更新还会被程序摆回去。
 final class BarView: NSView {
     weak var owner: AppDelegate?
-    private var mode = 0  // 0 没在拖  1 移动  2 拉左边  3 拉右边
+    private var mode = 0  // 0 没在拖  1 移动  2 拉左边  3 拉右边  4 拖右上角（整体缩放）
+    private var startScale: CGFloat = 1
+    let corner: CGFloat = 30
     private var startMouse = NSPoint.zero
     private var startX: CGFloat = 0
     private var startY: CGFloat = 0
@@ -88,20 +91,36 @@ final class BarView: NSView {
     }
 
     private func zone(_ e: NSEvent) -> Int {
-        let x = convert(e.locationInWindow, from: nil).x
+        let pt = convert(e.locationInWindow, from: nil)
+        let x = pt.x
+        if x > bounds.width - corner && pt.y > bounds.height - corner { return 4 }
         if x < edge { return 2 }
         if x > bounds.width - edge { return 3 }
         return 1
     }
 
-    override func mouseEntered(with e: NSEvent) { owner?.hovering = true }
+    private func cursor(_ z: Int) -> NSCursor {
+        switch z {
+        case 1: return .openHand
+        case 4:
+            if #available(macOS 15.0, *) { return NSCursor.frameResize(position: .topRight, directions: .all) }
+            return .crosshair
+        default: return .resizeLeftRight
+        }
+    }
+
+    override func mouseEntered(with e: NSEvent) {
+        owner?.hovering = true
+        owner?.grip.isHidden = false  // 鼠标一上来，右上角的把手就露出来
+    }
     override func mouseExited(with e: NSEvent) {
         owner?.hovering = false
-        if mode == 0 { NSCursor.arrow.set() }
+        if mode == 0 {
+            owner?.grip.isHidden = true
+            NSCursor.arrow.set()
+        }
     }
-    override func mouseMoved(with e: NSEvent) {
-        (zone(e) == 1 ? NSCursor.openHand : NSCursor.resizeLeftRight).set()
-    }
+    override func mouseMoved(with e: NSEvent) { cursor(zone(e)).set() }
 
     override func mouseDown(with e: NSEvent) {
         guard let o = owner else { return }
@@ -116,7 +135,9 @@ final class BarView: NSView {
         startX = o.originX
         startY = o.bottomY
         startW = o.width
+        startScale = o.scale
         o.dragging = true
+        o.grip.isHidden = false
         if mode == 1 { NSCursor.closedHand.set() }
     }
 
@@ -134,6 +155,15 @@ final class BarView: NSView {
             o.originX = startX + (startW - w)
             o.width = w
             o.userSized = true
+        case 4:
+            // 右上角：宽度和字号一起按同一个比例变（左下角不动），像拉一张图片的角
+            let lo = max(o.minWidth, startW * 0.5 / startScale)
+            let hi = min(o.maxWidth, startW * 3 / startScale)
+            let w = min(hi, max(lo, startW + dx))
+            o.width = w
+            o.userSized = true
+            o.scale = min(3, max(0.5, startScale * w / startW))
+            o.applyFonts()
         default:
             o.width = min(o.maxWidth, max(o.minWidth, startW + dx))
             o.userSized = true
@@ -145,6 +175,7 @@ final class BarView: NSView {
         guard let o = owner, mode != 0 else { return }
         mode = 0
         o.dragging = false
+        o.grip.isHidden = !o.hovering
         o.lastUpdate = Date()
         o.saveSoon()
     }
@@ -192,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var userSized = false  // 用户自己拉过宽度：之后不再按屏幕比例重算
     var hovering = false  // 鼠标停在字幕条上：不自动隐藏
     var dragging = false
+    let grip = NSImageView()  // 右上角的缩放把手：鼠标在字幕条上时才显示
     let minWidth: CGFloat = 320
     let maxWidth: CGFloat = 6000
     let padX: CGFloat = 22
@@ -248,6 +280,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusLabel.alignment = .center
         statusLabel.textColor = NSColor(white: 0, alpha: 0.65)
         bg.addSubview(statusLabel)
+        grip.image = NSImage(
+            systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "拖动缩放")
+        grip.contentTintColor = NSColor(white: 0, alpha: 0.6)
+        grip.imageScaling = .scaleProportionallyUpOrDown
+        grip.isHidden = true
+        bg.addSubview(grip)
 
         panel.alphaValue = 0
         hidden = true
@@ -256,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         layout()
         if !cfg.clickThrough {
             // 一启动先露个面：让用户看到它在哪、知道能拖
-            statusLabel.stringValue = "按住可拖动（可跨屏幕）· 滚轮调字号 · 拖左右两边调宽度 · 双击还原"
+            statusLabel.stringValue = "按住可拖动（可跨屏幕）· 拖右上角放大缩小 · 滚轮调字号 · 拖左右两边调宽度 · 双击还原"
             statusUntil = Date().addingTimeInterval(8)
             touch()
         }
@@ -480,7 +518,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 "report": o["tag"] as? String ?? "",
                 "frame": [panel.frame.origin.x, panel.frame.origin.y, panel.frame.width, panel.frame.height],
                 "scale": Double(scale), "user_sized": userSized, "hidden": hidden,
-                "ignores_mouse": panel.ignoresMouseEvents,
+                "ignores_mouse": panel.ignoresMouseEvents, "grip_hidden": grip.isHidden,
+                "grip": [grip.frame.origin.x, grip.frame.origin.y],
                 "zh_font": Double(labels.count > 1 ? labels[1].font?.pointSize ?? 0 : 0),
             ]
             if let d = try? JSONSerialization.data(withJSONObject: info), let t = String(data: d, encoding: .utf8) {
@@ -616,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         programmaticMove = true
         panel.setFrame(NSRect(x: originX, y: bottomY, width: width, height: total), display: true)
         programmaticMove = false
+        grip.frame = NSRect(x: width - 24, y: total - 24, width: 16, height: 16)
         bg.isHidden = empty
     }
 }
