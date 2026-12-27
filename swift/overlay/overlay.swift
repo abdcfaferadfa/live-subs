@@ -69,7 +69,7 @@ struct Entry {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var panel: SubPanel!
-    var bg: NSVisualEffectView!
+    var bg: NSView!
     var labels: [NSTextField] = []  // 每条两个：日语、中文
     let statusLabel = NSTextField(labelWithString: "")
     var entries: [Entry] = []
@@ -108,11 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.level = .screenSaver  // 比普通置顶更高；要放在 isFloatingPanel 后面，否则会被改回普通浮动层
         panel.delegate = self
 
-        bg = NSVisualEffectView(frame: NSRect(origin: .zero, size: rect.size))
-        bg.material = .hudWindow
-        bg.state = .active
-        bg.blendingMode = .behindWindow
+        // 样式：浅灰半透明底 + 黑字（不做毛玻璃，后面的画面能透出来）
+        bg = NSView(frame: NSRect(origin: .zero, size: rect.size))
         bg.wantsLayer = true
+        bg.layer?.backgroundColor = NSColor(white: 222.0 / 255.0, alpha: 0.72).cgColor
         bg.layer?.cornerRadius = 14
         bg.layer?.masksToBounds = true
         bg.autoresizingMask = [.width, .height]
@@ -132,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
         statusLabel.alignment = .center
-        statusLabel.textColor = NSColor(white: 1, alpha: 0.7)
+        statusLabel.textColor = NSColor(white: 0, alpha: 0.65)
         bg.addSubview(statusLabel)
 
         panel.alphaValue = 0
@@ -260,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let level = o["level"] as? String ?? "info"
             statusLabel.textColor =
                 level == "warn"
-                ? NSColor(calibratedRed: 1, green: 0.82, blue: 0.4, alpha: 0.95) : NSColor(white: 1, alpha: 0.75)
+                ? NSColor(calibratedRed: 0.72, green: 0.28, blue: 0.0, alpha: 0.95) : NSColor(white: 0, alpha: 0.65)
             let ttl = (o["ttl"] as? NSNumber)?.doubleValue ?? 4
             statusUntil = Date().addingTimeInterval(ttl)
             touch()
@@ -400,14 +399,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !e.zh.isEmpty {
                 let (t, h) = fit(e.zh, font: zhL.font!, width: inner)
                 zhL.stringValue = t
-                zhL.textColor = NSColor(white: 1, alpha: (e.zhFinal ? 1.0 : 0.55) * dim)
+                zhL.textColor = NSColor(white: 0, alpha: (e.zhFinal ? 1.0 : 0.55) * dim)
                 frames.append((zhL, NSRect(x: padX, y: y, width: inner, height: h + 4)))
                 y += h + 4 + 4
             }
             if cfg.showJa && !e.ja.isEmpty {
                 let (t, h) = fit(e.ja, font: jaL.font!, width: inner)
                 jaL.stringValue = t
-                jaL.textColor = NSColor(white: 1, alpha: (e.jaFinal ? 0.85 : 0.55) * dim)
+                jaL.textColor = NSColor(white: 0, alpha: (e.jaFinal ? 0.85 : 0.55) * dim)
                 frames.append((jaL, NSRect(x: padX, y: y, width: inner, height: h + 4)))
                 y += h + 4 + 4
             }
