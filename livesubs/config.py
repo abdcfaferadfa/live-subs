@@ -9,7 +9,7 @@ DEFAULT_TOML = '''\
 # live-subs 配置。改完要重启（livesubs stop 再 livesubs start）才生效。
 # 删掉某一行 = 用默认值。
 
-profile = "local"            # local = 本地 1.8B 小模型（默认；旧写法 lite 也认，是同一档） / gpt = OpenAI 翻文字 / realtime = OpenAI 实时同传（声音直接发过去，按分钟收费）
+profile = "local"            # local = 本地 1.8B 小模型（默认；旧写法 lite 也认，是同一档） / local7b = 本地 7B 大模型（好一点但卡，要先 ./install.sh --with-7b） / gpt = OpenAI 翻文字 / realtime = OpenAI 实时同传（声音直接发过去，按分钟收费）
 draft = true                 # 话还没说完时，先出一版灰色的「半句中文」
 record = false               # 是否把字幕存成文件
 record_dir = "data/records"   # 字幕文件放哪。相对路径从 live-subs 这个文件夹算起；也可以写别的绝对路径
@@ -51,6 +51,15 @@ total_timeout = 4
 params = { temperature = 0, top_k = 1, max_tokens = 160, cache_prompt = true, repeat_penalty = 1.0 }
 launch = { model = "models/Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf", port = 8092, ctx = 2048 }
 
+[backend.hy7]                # 可选的 7B 大模型，只有 local7b 档用。模型文件默认不下载：./install.sh --with-7b
+base_url = "http://127.0.0.1:8091/v1"
+prompt_style = "hymt"
+context_sentences = 4
+first_token_timeout = 5
+total_timeout = 10
+params = { temperature = 0, top_k = 1, max_tokens = 160, cache_prompt = true }
+launch = { model = "models/Hy-MT3-7B-Q4_K_M.gguf", port = 8091, ctx = 4096 }
+
 [backend.openai]
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
@@ -63,6 +72,10 @@ params = { temperature = 0.2, max_completion_tokens = 200, reasoning_effort = "n
 
 [profiles.local]
 final = "sr"
+draft = "sr"
+
+[profiles.local7b]           # 定稿用 7B（质量好一点，占约 5.7 GB 内存，16G 的机器上会卡），半句还是小模型
+final = "hy7"
 draft = "sr"
 
 [profiles.gpt]
@@ -114,12 +127,23 @@ BACKEND_FIELDS = {
 }
 LAUNCH_FIELDS = {"model": str, "port": int, "ctx": int}
 PROFILE_FIELDS = {"final": str, "draft": str, "fallback": str}
-PROMPT_STYLES = ("hymt_stream", "generic")
+PROMPT_STYLES = ("hymt", "hymt_stream", "generic")
 PROFILE_ALIASES = {"lite": "local"}    # 以前的小模型档叫 lite，现在它就是默认档；旧写法继续能用
+MODEL_7B = "Hy-MT3-7B-Q4_K_M.gguf"
 MODEL_SIZES = {
+    MODEL_7B: 5_145_531_232,
     "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf": 1_133_080_672,
 }
+MODEL_SHA256 = {             # install.sh 下载完会核对（和 install.sh 里写的是同一组数，有单元测试看着）
+    MODEL_7B: "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+    "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf": "857a2c94c3026d19f4e207863182ccddc8cc5a8adabaee8ecca351b1a8947597",
+}
+# 可选的模型：install.sh 默认不下载，没有它别的档位照常用
+OPTIONAL_MODELS = {MODEL_7B}
+MODEL_7B_HELP = ("7B 模型是可选的，默认不下载。想用就运行 ./install.sh --with-7b"
+                 "（约 5.1 GB；用的时候占内存约 5.7 GB，16G 内存的电脑上会明显变卡）")
 MODEL_URLS = {
+    MODEL_7B: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf",
     "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf": "https://huggingface.co/febilly/Hy-MT3-1.8B-StreamRevise-GGUF/resolve/main/Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf",
 }
 
@@ -195,13 +219,6 @@ def validate(cfg: dict):
     prof = cfg["profile"]
     if prof not in cfg["profiles"]:
         raise ConfigError(f"没有这个档位：{prof}（可选：{'、'.join(cfg['profiles'])}）")
-    # 旧版配置文件里还写着已删除的 7B 模型：给一句看得懂的话
-    if "hy7" in cfg["backend"] or any(
-            p.get(role) == "hy7" for p in cfg["profiles"].values() for role in ("final", "draft", "fallback")):
-        from . import paths
-        raise ConfigError(
-            f"配置文件还是旧版的，里面写着已经删除的 7B 模型（hy7）。"
-            f"请删掉 {paths.CONFIG_FILE} 再运行 livesubs setup，会自动生成新的。")
     for pname, p in cfg["profiles"].items():
         if "final" not in p:
             raise ConfigError(f"[profiles.{pname}] 缺少 final")
@@ -286,6 +303,21 @@ def write_default(path: Path) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(DEFAULT_TOML, encoding="utf-8")
     return True
+
+
+def profile_backends(cfg: dict, profile: str | None = None) -> list[str]:
+    """这个档位会用到的所有后端（定稿、半句、回退）。"""
+    p = cfg["profiles"][profile or cfg["profile"]]
+    return list(dict.fromkeys(p[r] for r in ("final", "draft", "fallback") if p.get(r)))
+
+
+def model_name(cfg: dict, backend: str) -> str | None:
+    launch = cfg["backend"][backend].get("launch")
+    return Path(launch["model"]).name if launch else None
+
+
+def uses_7b(cfg: dict, profile: str | None = None) -> bool:
+    return any(model_name(cfg, b) == MODEL_7B for b in profile_backends(cfg, profile))
 
 
 def shift_ports(cfg: dict, offset: int):

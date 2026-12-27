@@ -5,6 +5,27 @@ from livesubs.translate import prompts
 CTX = [("一句目", "第一句"), ("二句目", "第二句")]
 
 
+def test_hymt_with_context_matches_design():
+    # 7B（local7b 档）用的官方格式：前文只放日语原句
+    m = prompts.build("hymt", "今日はいい天気ですね。", CTX)
+    assert m == [{"role": "user", "content": (
+        "【背景信息】\n一句目\n二句目\n\n"
+        "请结合背景信息将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释。\n\n"
+        "【待翻译文本】\n今日はいい天気ですね。")}]
+
+
+def test_hymt_without_context_matches_design():
+    m = prompts.build("hymt", "今日はいい天気ですね。")
+    assert m == [{"role": "user", "content":
+                  "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n今日はいい天気ですね。"}]
+
+
+def test_hymt_ignores_stream_only_arguments():
+    # 7B 只出定稿：上一版译文、「进行中」这些是小模型格式才有的
+    a = prompts.build("hymt", "今日は", CTX, prev_zh="今天", final=False)
+    assert a == prompts.build("hymt", "今日は", CTX) and "上一版译文" not in a[0]["content"]
+
+
 HEAD = ("【背景信息】\n这是实时语音字幕翻译：结合上下文与上一版译文，尽量沿用仍然正确的前缀；"
         "进行中可输出半句且不猜后文，本句结束时补全结尾。\n\n")
 TAIL = "请结合背景信息将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释。\n\n【待翻译文本】\n"
@@ -42,5 +63,3 @@ def test_generic():
 def test_unknown_style():
     with pytest.raises(ValueError):
         prompts.build("nope", "x")
-    with pytest.raises(ValueError):
-        prompts.build("hymt", "x")          # 7B 的格式已经删掉了

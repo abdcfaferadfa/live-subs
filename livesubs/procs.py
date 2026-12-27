@@ -225,10 +225,21 @@ def memory_status() -> dict:
 
 
 def memory_tight(mem: dict | None = None) -> bool:
-    """内存紧不紧。现在本地只有 1.8B 小模型（约 1.5 GB），启动时不再为这个警告，只在 doctor 里提一句。"""
+    """内存紧不紧。默认档只有 1.8B 小模型（约 1.5 GB），启动时不为这个警告，只在 doctor 里提一句。"""
     mem = mem or memory_status()
     return (mem["free_pct"] is not None and mem["free_pct"] < 25) or \
            (mem["swap_used_gb"] is not None and mem["swap_used_gb"] > 8)
+
+
+def memory_warning_7b(mem: dict | None = None) -> str:
+    """用 7B 模型的档位启动时的内存提醒（每次都提醒；内存已经偏紧时说得更重）。"""
+    mem = mem or memory_status()
+    if memory_tight(mem):
+        return (f"7B 模型要占约 5.7 GB 内存，而现在内存已经偏紧（空闲 {mem['free_pct']}%，交换内存已用 "
+                f"{mem['swap_used_gb']} GB），字幕和整台电脑都可能变卡。建议先关掉几个不用的程序，"
+                "或者改用默认档（去掉 --profile local7b）")
+    return ("7B 模型要占约 5.7 GB 内存，16G 内存的电脑上会比较挤。"
+            "觉得卡就 livesubs stop，改用默认档（去掉 --profile local7b）")
 
 
 class LlamaServer:

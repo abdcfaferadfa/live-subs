@@ -35,7 +35,7 @@ from .vad import Vad
 RESTART_DELAYS = [1, 2, 5, 5, 5]
 STABLE_SECS = 60               # 子进程稳定跑满这么久，「连续重启次数」清零
 MAX_GAP_FILL_SECS = 30         # 抓声音的进程重启时，最多按这么长补静音
-PROFILE_LABEL = {"local": "本地小模型", "gpt": "GPT", "realtime": "实时同传"}
+PROFILE_LABEL = {"local": "本地小模型", "local7b": "本地 7B", "gpt": "GPT", "realtime": "实时同传"}
 
 
 @dataclass

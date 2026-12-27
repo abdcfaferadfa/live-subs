@@ -28,8 +28,17 @@ def model_check(cfg: dict, name: str) -> str | None:
         model = paths.ROOT / model
     want = config_mod.MODEL_SIZES.get(model.name)
     url = config_mod.MODEL_URLS.get(model.name, "<下载地址>")
-    fix = f"重新下载：curl -L -C - -o '{model}' '{url}'（或者运行 ./install.sh）"
+    optional = model.name in config_mod.OPTIONAL_MODELS
+    script = "./install.sh --with-7b" if optional else "./install.sh"
+    fix = f"重新下载：curl -L -C - -o '{model}' '{url}'（或者运行 {script}）"
     if not model.exists():
+        if optional:
+            msg = f"7B 翻译模型还没下载（{model}）。{config_mod.MODEL_7B_HELP}。不想下载就用默认档：livesubs start"
+            prof = cfg["profile"]
+            if prof != "local7b" and name in config_mod.profile_backends(cfg):
+                msg += (f"。（现在用的是 {prof} 档，是配置文件 {paths.CONFIG_FILE} 里的 [profiles.{prof}] 让它用 7B 的；"
+                        "如果那是旧版配置留下的，把这一段删掉就用回小模型）")
+            return msg
         return f"翻译模型文件不存在：{model}。{fix}"
     size = model.stat().st_size
     if want and size != want:
@@ -94,6 +103,8 @@ def preflight(cfg: dict, file_mode: bool = False, no_overlay: bool = False, draf
         ok = asr_pack_installed(cfg["asr"]["locale"])
         if ok is False:
             errors.append("日语语音包没装。请先运行 livesubs setup（会下载苹果的日语语音包）")
+    if any(config_mod.model_name(cfg, n) == config_mod.MODEL_7B for n in names):
+        warnings.append(procs.memory_warning_7b())
     return errors, warnings
 
 
@@ -114,9 +125,18 @@ def run_doctor(cfg: dict, gpt: bool = False, realtime: bool = False) -> int:
         line((paths.BIN / b).exists(), f"程序 {b}", "运行 ./install.sh")
     line(bool(shutil.which("llama-server")), "llama-server（跑本地翻译模型）", "brew install llama.cpp")
     line(bool(shutil.which("ffmpeg")), "ffmpeg（--file 模式要用）", "brew install ffmpeg")
-    local_names = [n for n, b in cfg["backend"].items() if "launch" in b]
-    for name in local_names:
+    all_local = [n for n, b in cfg["backend"].items() if "launch" in b]
+    in_use = config_mod.profile_backends(cfg)
+    local_names = []                 # 要认真查的：现在这个档位用得到的，或者文件已经在的
+    for name in all_local:
         msg = model_check(cfg, name)
+        optional = config_mod.model_name(cfg, name) in config_mod.OPTIONAL_MODELS
+        if msg is not None and optional and name not in in_use:
+            # 可选的 7B 没下载、现在的档位也用不到它：不算问题
+            print(f" – 翻译模型 {name}（7B，可选）：没下载，只有 --profile local7b 才用得到。"
+                  "想用就运行 ./install.sh --with-7b（约 5.1 GB）")
+            continue
+        local_names.append(name)
         line(msg is None, f"翻译模型 {name}" + ("" if msg is None else f"：{msg}"))
     pack = asr_pack_installed(cfg["asr"]["locale"])
     line(pack, "苹果日语语音包", "运行 livesubs setup")

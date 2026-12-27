@@ -14,7 +14,7 @@ from . import config as config_mod
 from . import doctor, paths, procs
 
 
-PROFILE_LABELS = {"local": "本地小模型", "gpt": "GPT", "realtime": "实时同传"}
+PROFILE_LABELS = {"local": "本地小模型", "local7b": "本地 7B", "gpt": "GPT", "realtime": "实时同传"}
 
 
 def _load_cfg(args) -> dict:
@@ -130,6 +130,9 @@ def _start_file(args, cfg, section_overrides, running) -> int:
         # 实时服务在跑：另起一套（端口 +10）
         opts["port_offset"] = 10
         config_mod.shift_ports(cfg, 10)
+        if config_mod.uses_7b(cfg):
+            print("注意：实时字幕服务正在运行，再开一个本地 7B 模型内存会很挤。"
+                  "建议先 livesubs stop，或者去掉 --profile local7b 用默认档。")
     errors, warnings = doctor.preflight(cfg, file_mode=True, no_overlay=args.no_overlay or args.fast,
                                         draft=cfg["draft"] and not args.fast)
     if errors:
@@ -331,6 +334,8 @@ def cmd_status(args) -> int:
     rss = st.get("rss_mb") or {}
     if rss:
         print("  内存：" + "，".join(f"{k} {v:.0f} MB" for k, v in rss.items() if v))
+        if "llama-hy7" in rss:
+            print("    （7B 模型主要放在显卡内存里，上面的数字看不全：开着它实际一共约 7 GB）")
     rs = st.get("restarts") or {}
     if any(rs.values()):
         print("  子进程重启过：" + "，".join(f"{k} {v} 次" for k, v in rs.items() if v))
@@ -363,6 +368,11 @@ def cmd_setup(args) -> int:
     missing = False
     for name in (n for n, b in cfg["backend"].items() if "launch" in b):
         msg = doctor.model_check(cfg, name)
+        if (msg is not None and config_mod.model_name(cfg, name) in config_mod.OPTIONAL_MODELS
+                and name not in config_mod.profile_backends(cfg)):
+            # 可选的 7B 没下载不算没装好
+            print(f"  – {name}（7B，可选）没下载。想用 --profile local7b 再运行 ./install.sh --with-7b（约 5.1 GB）")
+            continue
         print("  ✓ " + name if msg is None else "  ✗ " + msg)
         missing |= msg is not None
     import shutil
@@ -409,7 +419,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="livesubs", description="把电脑正在放的日语声音变成日语 + 中文双行字幕")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("start", help="开字幕（后台运行）")
-    s.add_argument("--profile", help="档位：local（本地小模型，默认；写 lite 也一样）/ gpt / realtime（实时同传，按分钟收费）")
+    s.add_argument("--profile", help="档位：local（本地小模型，默认；写 lite 也一样）/ local7b（本地 7B，好一点但卡，要先 ./install.sh --with-7b）/ gpt / realtime（实时同传，按分钟收费）")
     s.add_argument("--no-draft", action="store_true", help="不出半句中文")
     s.add_argument("--record", action="store_true", help="把字幕存成 .jsonl 和 .srt")
     s.add_argument("--foreground", action="store_true", help="不进后台，Ctrl-C 停")

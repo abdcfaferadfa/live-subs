@@ -1,6 +1,6 @@
 #!/bin/bash
 # --file 端到端测试：需要模型，不需要系统权限，电脑不会出声。一次跑一个，不并行。
-# 用法: tests/e2e/run_e2e.sh [local|lite]     （默认 local = 本地小模型；lite 是它的旧名字，一样）
+# 用法: tests/e2e/run_e2e.sh [local|local7b]  （默认 local = 本地小模型；local7b = 7B，要先 ./install.sh --with-7b）
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 PROFILE="${1:-local}"

@@ -9,7 +9,8 @@ def test_defaults():
     assert cfg["vad"]["merge_gap_ms"] == 400 and cfg["asr"]["mode"] == "dual"
     assert cfg["profiles"]["local"] == {"final": "sr", "draft": "sr"}
     assert cfg["profiles"]["gpt"] == {"final": "openai", "draft": "sr", "fallback": "sr"}
-    assert set(cfg["profiles"]) == {"local", "gpt", "realtime"} and set(cfg["backend"]) == {"sr", "openai"}   # 7B 档已删
+    assert set(cfg["profiles"]) == {"local", "local7b", "gpt", "realtime"}
+    assert set(cfg["backend"]) == {"sr", "hy7", "openai"}
     assert cfg["backend"]["sr"]["launch"]["port"] == 8092
     assert cfg["backend"]["sr"]["params"]["repeat_penalty"] == 1.0
 
@@ -118,3 +119,39 @@ def test_realtime_url_must_be_tls_unless_loopback():
         config.merge({"realtime": {"max_sessions_per_minute": 0}})
     with _pytest.raises(config.ConfigError):
         config.merge({"realtime": {"max_minutes_per_day": float("nan")}})
+
+
+def test_local7b_profile():
+    # 可选的 7B 档：定稿用 7B，半句用小模型；别的档位都碰不到 7B
+    cfg = config.merge({"profile": "local7b"})
+    assert cfg["profiles"]["local7b"] == {"final": "hy7", "draft": "sr"}
+    hy7 = cfg["backend"]["hy7"]
+    assert hy7["prompt_style"] == "hymt" and hy7["base_url"] == "http://127.0.0.1:8091/v1"
+    assert hy7["launch"] == {"model": "models/Hy-MT3-7B-Q4_K_M.gguf", "port": 8091, "ctx": 4096}
+    assert config.uses_7b(cfg) and config.profile_backends(cfg) == ["hy7", "sr"]
+    for prof in ("local", "gpt", "realtime", "lite"):
+        other = config.merge({"profile": prof})
+        assert not config.uses_7b(other), prof
+        assert "hy7" not in config.profile_backends(other)
+    assert config.DEFAULTS["profile"] == "local"                      # 7B 不是默认
+    assert config.merge({})["profiles"]["gpt"]["fallback"] == "sr"    # gpt 档的回退还是小模型
+
+
+def test_model_tables_and_install_script_agree():
+    from pathlib import Path
+    assert config.MODEL_7B in config.OPTIONAL_MODELS
+    assert "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf" not in config.OPTIONAL_MODELS
+    sh = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
+    for name in config.MODEL_SIZES:
+        assert f"fetch {name} {config.MODEL_SIZES[name]}" in sh
+        assert config.MODEL_SHA256[name] in sh and config.MODEL_URLS[name] in sh
+    assert "--with-7b" in sh
+
+
+def test_old_config_with_hy7_is_accepted():
+    # 以前这里会报「配置文件还是旧版的」；7B 恢复成可选档以后，旧配置里写 hy7 是合法的
+    old = {"backend": {"hy7": {"base_url": "http://127.0.0.1:8091/v1", "prompt_style": "hymt"}},
+           "profiles": {"local": {"final": "hy7", "draft": "sr"}, "gpt": {"fallback": "hy7"}}}
+    cfg = config.merge(old)
+    assert cfg["profiles"]["local"]["final"] == "hy7" and config.uses_7b(cfg)
+    assert cfg["profiles"]["gpt"] == {"final": "openai", "draft": "sr", "fallback": "hy7"}
