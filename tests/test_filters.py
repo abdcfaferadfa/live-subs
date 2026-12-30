@@ -1,4 +1,5 @@
 from livesubs import filters
+from livesubs.lang import resolve
 
 
 def test_too_short():
@@ -78,3 +79,54 @@ def test_normalize_numbers():
     # 正常写法不碰
     for ok in ("平成29年12月16日", "10月2日", "二十歳", "2026年10月10日", "第二章", "102人", "十分です", "20対10"):
         assert n(ok) == ok
+
+
+EN, KO = resolve("en"), resolve("ko")
+
+
+def test_drop_reason_other_languages():
+    drop = lambda s, lang, d=1.0, v=1.0: filters.drop_reason(s, d, v, [], 10, lang=lang)      # noqa: E731
+    assert drop("Thank you.", EN) is None
+    assert drop("25.", EN) is None                     # 「多少？」「25。」是真话
+    assert drop("네.", KO) is None and drop("係。", resolve("yue")) is None
+    assert drop("...", KO) == "too_short" and drop("a", EN) == "too_short"
+    assert drop("Thank you.", EN, v=0.1) == "no_voice"
+    assert drop("a" * 40, EN) is None and drop("a" * 60, EN) == "too_fast"
+
+
+def test_split_long_other_languages():
+    s = "Yes. I think so. The weather today is really nice, so we decided to walk to the park. Thank you."
+    parts = filters.split_long(s, lang=EN)
+    assert " ".join(parts) == s and len(parts) == 2      # 拆开再拼回去一个字不差，空格也在
+    assert filters.split_long("Ask Dr. Smith.", lang=EN) == ["Ask Dr. Smith."]
+    long = " ".join(["слово"] * 40)                       # 听写识别器不给标点：太长就从中间的空格切
+    halves = filters.split_long(long, lang=resolve("ru"))
+    assert len(halves) == 2 and " ".join(halves) == long
+    short = " ".join(["word"] * 20)
+    assert filters.split_long(short, lang=EN) == [short]
+
+
+def test_looks_complete_other_languages():
+    assert filters.looks_complete("It really works for most people.", lang=EN)
+    assert not filters.looks_complete("I went to see Dr.", lang=EN)
+    assert not filters.looks_complete("no punctuation at the end of this", lang=EN)
+
+
+def test_numbers_are_never_collapsed_or_cut():
+    for s in ("The limit is 100000000 dollars.", "123123123123", "1,000,000,000,000 dollars", "100000000美元"):
+        assert filters.collapse_repeats(s) == s
+    ru = ("По данным метеорологов завтра в столице ожидается что температура воздуха днём составит 36,6 градуса "
+          "а ночью опустится до двадцати градусов и будет сильный ветер с дождём")
+    parts = filters.split_long(ru, 40, lang=resolve("ru"))
+    assert len(parts) == 2 and " ".join(parts) == ru and any("36,6" in p for p in parts)
+
+
+def test_very_long_single_sentence_is_halved():
+    s = "we need to talk about how much sleep people really get " * 4
+    assert len(filters.split_long(s.strip() + ".", 40, lang=resolve("en"))) == 2
+    assert len(filters.split_long("Teenagers need about 8.5 hours of sleep every night.", 40, lang=resolve("en"))) == 1
+
+
+def test_one_character_answers():
+    for text, code, want in (("5.", "en", None), ("Я.", "ru", None), ("٨؟", "ar", None), ("a.", "en", "too_short")):
+        assert filters.drop_reason(text, 1.0, 1.0, [], 0.0, lang=resolve(code)) == want, text

@@ -164,3 +164,29 @@ def test_zh_only_flag_turns_off_japanese_line():
     assert cli._section_overrides(SimpleNamespace(set=None, zh_only=False)) == {}
     assert cli._section_overrides(SimpleNamespace(set=["overlay.zh_font_size=30"], zh_only=True)) == {
         "overlay": {"zh_font_size": 30, "show_ja": False}}
+
+
+def test_locale_accepts_short_codes_and_rejects_chinese():
+    assert config.merge({"asr": {"locale": "en"}})["asr"]["locale"] == "en-US"
+    assert config.lang_of(config.merge({"asr": {"locale": "ko-KR"}})).name == "韩语"
+    assert config.lang_of(config.merge({})).is_ja
+    for bad, why in (("zh-CN", "已经是中文"), ("klingon", "不认识")):
+        with pytest.raises(config.ConfigError, match=why):
+            config.merge({"asr": {"locale": bad}})
+
+
+def test_lang_flag_reaches_the_engine_options():
+    from types import SimpleNamespace
+    from livesubs import cli
+    ns = SimpleNamespace(set=None, zh_only=False, lang="en")
+    assert cli._section_overrides(ns) == {"asr": {"locale": "en-US"}}
+    ns.lang = "zh"
+    with pytest.raises(config.ConfigError, match="--lang"):
+        cli._section_overrides(ns)
+
+
+def test_first_config_remembers_the_language_chosen_at_install(tmp_path):
+    p = tmp_path / "c.toml"
+    assert config.write_default(p, "en-US")
+    assert config.lang_of(config.load(p)).code == "en"
+    assert not config.write_default(p, "ko-KR") and config.lang_of(config.load(p)).code == "en"      # 已有的不动

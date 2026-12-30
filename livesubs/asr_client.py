@@ -49,6 +49,7 @@ class AsrClient:
         self.on_event = on_event
         self.on_exit = on_exit
         self.ready = threading.Event()
+        self.dictation = False         # 走的是系统「听写」识别器（俄、泰、越等语言）
         self.closed = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._read, name="asrd-reader", daemon=True)
@@ -62,6 +63,7 @@ class AsrClient:
                 except ValueError:
                     continue
                 if ev.get("t") == "ready":
+                    self.dictation = bool(ev.get("dictation"))
                     self.ready.set()
                 self.on_event(ev)
         finally:

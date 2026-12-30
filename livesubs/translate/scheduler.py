@@ -15,6 +15,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from ..lang import JA, Lang
 from . import guards, prompts
 from .backend import Cancel, TranslateError
 
@@ -46,8 +47,9 @@ class NullManager:
 
 class Scheduler:
     def __init__(self, backends: dict, profile: dict, emit, cfg: dict | None = None, manager=None,
-                 draft_enabled: bool = True, fast: bool = False, clock=time.monotonic):
+                 draft_enabled: bool = True, fast: bool = False, clock=time.monotonic, lang: Lang = JA):
         cfg = cfg or {}
+        self.lang = lang                      # 原文是什么语言
         self.backends = backends
         self.final_name = profile["final"]
         self.draft_name = profile.get("draft") if draft_enabled else None
@@ -70,8 +72,8 @@ class Scheduler:
         self._running: Job | None = None
         self._cancel: Cancel | None = None
         self._stop = False
-        self._history: deque[tuple[float, str, str]] = deque(maxlen=12)   # (时间, 日语, 中文)
-        self._draft_len: dict[int, int] = {}       # 每句上次出半句时的日语长度
+        self._history: deque[tuple[float, str, str]] = deque(maxlen=12)   # (时间, 原文, 中文)
+        self._draft_len: dict[int, int] = {}       # 每句上次出半句时的原文长度
         self._draft_zh: dict[int, str] = {}        # 每句上一版半句译文
         self._lat: deque[float] = deque(maxlen=10)
         self._drafts_paused_until = 0.0
@@ -107,9 +109,10 @@ class Scheduler:
                 return False
             if self._finals or self._running is not None:
                 return False
-            if len(ja) < 6 or len(ja) - self._draft_len.get(id, 0) < self.draft_min_new:
+            size = self.lang.units(ja)
+            if size < 6 or size - self._draft_len.get(id, 0) < self.draft_min_new:
                 return False
-            self._draft_len[id] = len(ja)
+            self._draft_len[id] = size
             self._draft = Job(id=id, ja=ja, t_submit=now, t_speech_end=now, kind="draft")
             self._cv.notify_all()
             return True
@@ -190,7 +193,7 @@ class Scheduler:
     def _do_draft(self, job: Job, cancel: Cancel):
         b = self.backends[self.draft_name]
         msgs = prompts.build(b.style, job.ja, self._context(b, pairs=b.style == "generic"),
-                             prev_zh=self._draft_zh.get(job.id), final=False)
+                             prev_zh=self._draft_zh.get(job.id), final=False, lang=self.lang.name)
         try:
             text, info = b.stream(msgs, cancel=cancel)
         except TranslateError as e:
@@ -200,6 +203,8 @@ class Scheduler:
         line = guards.first_line(text)
         if not line or guards.has_kana(line) or any(w in line for w in guards.LEAK_WORDS):
             return
+        if not self.lang.is_ja and not guards.has_cjk(line):
+            return                      # 一个汉字都没有：没翻，别放上去
         with self._cv:
             if cancel.flag.is_set() or self._finals:
                 return
@@ -212,12 +217,13 @@ class Scheduler:
         b = self.backends[name]
         ctx = self._context(b, pairs=b.style == "generic") if with_ctx else []
         # 小模型（sr）翻定稿：状态写「本句结束」，不带上一版半句（实测沿用半句版语序会别扭）
-        msgs = prompts.build(b.style, job.ja, ctx, prev_zh=None, final=True)
+        msgs = prompts.build(b.style, job.ja, ctx, prev_zh=None, final=True, lang=self.lang.name)
 
         def on_delta(text):
             line = guards.first_line(text)
             # 边生成边显示之前先过一遍便宜的护栏：明显是坏译文的就不往屏幕上放
-            if line and guards.stream_ok(job.ja, line):
+            # 别的语言：一个汉字都还没有的先不放，免得原文在中文行上闪一下
+            if line and guards.stream_ok(job.ja, line) and (self.lang.is_ja or guards.has_cjk(line)):
                 self.emit({"type": "zh", "id": job.id, "text": line, "final": False, "draft": False})
 
         return b.stream(msgs, on_delta=on_delta if streaming else None, cancel=cancel,
@@ -227,7 +233,8 @@ class Scheduler:
         """翻一句 + 护栏。返回 (译文, status, info, retried)。出错抛 TranslateError。"""
         style = self.backends[name].style
         text, info = self._translate_once(name, job, cancel, with_ctx=True, streaming=True)
-        verdict = guards.check(job.ja, text, style)
+        echo = not self.lang.is_ja
+        verdict = guards.check(job.ja, text, style, echo=echo)
         if verdict == guards.OK and info.get("finish") == "length":
             verdict = guards.RETRY          # 被字数上限截断了：多半是模型在打转，去掉上文重翻
         retried = False
@@ -239,7 +246,7 @@ class Scheduler:
             text2, info2 = self._translate_once(name, job, cancel, with_ctx=False, streaming=False)
             info = {"first_s": info["first_s"], "total_s": info["total_s"] + info2["total_s"]}
             text = text2
-            verdict = guards.check(job.ja, text, style, retried=True)
+            verdict = guards.check(job.ja, text, style, retried=True, echo=echo)
         if verdict == guards.OK:
             return guards.clean_zh(guards.first_line(text)), "ok", info, retried
         return "", "guard_empty", info, retried

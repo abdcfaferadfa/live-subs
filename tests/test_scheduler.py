@@ -342,3 +342,45 @@ def test_gpt_failure_uses_small_model_even_when_drafts_are_off():
     assert finals(ev)[0]["backend"] == "sr" and finals(ev)[0]["status"] == "ok"
     assert not s.request_draft(2, "今日はいい天気ですね")
     s.stop()
+
+
+def test_other_language_threshold_prompt_and_echo():
+    from livesubs.lang import resolve
+    out = []
+    src = "We really need to talk about this."
+    b = FakeBackend("sr", reply=lambda s: src)                  # 模型没翻，原样吐回来
+    s = Scheduler({"sr": b}, {"final": "sr", "draft": "sr"}, emit=out.append, lang=resolve("en"))
+    try:
+        assert not s.request_draft(1, "I think so")             # 10 个字母只算 5 个字
+        s.submit_final(2, src)
+        assert s.wait_idle(3)
+        fin = [e for e in out if e.get("final")]
+        assert fin[-1]["text"] == "" and fin[-1]["status"] == "guard_empty" and s.stats["retries"] == 1
+        out.clear()
+        assert s.request_draft(3, src) and s.wait_idle(3)
+        assert not [e for e in out if e.get("draft")]           # 半句也不能把英文当译文放上去
+    finally:
+        s.stop()
+
+
+def test_japanese_echo_is_still_allowed():
+    out = []
+    src = "We are the champions!"
+    s = Scheduler({"sr": FakeBackend("sr", reply=lambda _: src)}, {"final": "sr", "draft": "sr"}, emit=out.append)
+    try:
+        s.submit_final(1, src)
+        assert s.wait_idle(3) and [e for e in out if e.get("final")][-1]["text"] == src
+    finally:
+        s.stop()
+
+
+def test_half_translated_draft_without_chinese_is_hidden():
+    from livesubs.lang import resolve
+    out = []
+    b = FakeBackend("sr", reply=lambda s: "Hello everyone and welcome")
+    s = Scheduler({"sr": b}, {"final": "sr", "draft": "sr"}, emit=out.append, lang=resolve("en"))
+    try:
+        assert s.request_draft(1, "Hello everyone and welcome back to the show") and s.wait_idle(3)
+        assert not [e for e in out if e.get("text")]
+    finally:
+        s.stop()

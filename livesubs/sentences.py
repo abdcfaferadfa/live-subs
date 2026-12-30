@@ -5,18 +5,18 @@
   wall —— 墙上时钟（秒，单调），只用来等识别进程的回应（它慢是因为机器，不是因为内容）。
 
 返回的动作（tuple）：
-  ("show", id, 日语, settled)   更新这条字幕的日语行；settled = 这时没有临时字
+  ("show", id, 原文, settled)   更新这条字幕的原文行；settled = 这时没有临时字
   ("close", Closed)             这条收句了，可以过滤、送翻译
   ("drop", id)                  这条显示过，但最后什么都没有，撤掉
   ("asr_timeout",)              发了定稿指令 3 秒没回应，识别进程该重启了
 """
 from __future__ import annotations
 
-import re
 from collections import deque
 from dataclasses import dataclass, field
 
 from .filters import SENT_END, looks_complete
+from .lang import JA, Lang, clean_ja
 
 GRACE = 0.12           # flushed 之后再等这么久收迟到的定稿字
 PARTIAL_WAIT = 1.0     # 没有定稿字只有临时字时，最多再等这么久
@@ -25,13 +25,6 @@ START_SLACK = 0.1      # 开口要 3 帧才确认，判断「到点没开口」�
 STALE_WAIT = 1.0       # 手上有字、没有定稿指令在等、也没人在说话：这么久没动静就收句
 EDGE = 0.05            # 比较「这段字在定稿点之前还是之后」时的余量
 VOICE_SLACK = 0.15     # 算一句里有多少人声时，两头各放宽这么多（识别给的时间不是很准）
-
-_SPACE_RE = re.compile(r"(?<=[^\x00-\x7f])\s+|\s+(?=[^\x00-\x7f])")
-
-
-def clean_ja(s: str) -> str:
-    """苹果会在日文中间夹空格（「ですか ？」），去掉。"""
-    return _SPACE_RE.sub("", s.strip())
 
 
 @dataclass
@@ -74,8 +67,9 @@ class _Pending:
 
 class SentenceBuilder:
     def __init__(self, next_id, pause_ms=400, merge_gap_ms=800, max_secs=12.0, max_chars=40,
-                 flush_timeout=FLUSH_TIMEOUT, voiced_fn=None):
+                 flush_timeout=FLUSH_TIMEOUT, voiced_fn=None, lang: Lang = JA):
         self.next_id = next_id
+        self.lang = lang
         self.voiced_fn = voiced_fn      # (t0, t1) -> 这段时间里人声的秒数；没给就用「上次收句以来的累计」
         self.wall: float | None = None
         self.flush_timeout = flush_timeout
@@ -102,7 +96,7 @@ class SentenceBuilder:
 
     def _text(self) -> str:
         c = self.cur
-        return clean_ja("".join(c.pieces) + c.partial) if c else ""
+        return self.lang.join([*c.pieces, c.partial]) if c else ""
 
     def _ensure(self, a0: float) -> _Cur:
         if self.cur is None:
@@ -124,7 +118,7 @@ class SentenceBuilder:
         self.hold = None
         if c is None:
             return []
-        text = clean_ja("".join(c.pieces))
+        text = self.lang.join(c.pieces)
         t1 = max(c.t1, c.t0)
         if self.voiced_fn is not None:
             # 按这句话自己的时间段去查人声，不借前后句的
@@ -137,7 +131,7 @@ class SentenceBuilder:
         if not text:
             return [("drop", c.id)] if c.shown else []
         return [("close", Closed(id=c.id, text=text, t0=c.t0, t1=t1, voiced=voiced,
-                                 from_partial=c.from_partial, fast_text=clean_ja(c.last_partial), reason=reason))]
+                                 from_partial=c.from_partial, fast_text=self.lang.join([c.last_partial]), reason=reason))]
 
     # ---------- 输入 ----------
     def on_speech_start(self, t: float) -> list:
@@ -193,16 +187,18 @@ class SentenceBuilder:
             # 定稿字带着准确的起点；临时字建句时记的起点可能偏晚
             c.t0 = min(c.t0, max(a0, self.last_close_t))
         if c.pieces and c.open_tail:
-            # 上一段被判成「话没说完」才接到这里：把苹果自己补在它末尾的句号拿掉
-            c.pieces[-1] = c.pieces[-1].rstrip().rstrip("。")
+            # 上一段被判成「话没说完」才接到这里：把苹果自己补在它末尾的句号拿掉（只有日语会每段硬补）
+            if self.lang.is_ja:
+                c.pieces[-1] = c.pieces[-1].rstrip().rstrip("。")
             c.open_tail = False
         c.pieces.append(text)
         c.partial = ""
         if not self.pending:
             # 苹果自己主动定稿了一段
             c.t1 = max(c.t1, a1)
-            joined = clean_ja("".join(c.pieces))
-            if len(joined) >= 12 and joined[-1:] in SENT_END and self.hold is None:
+            joined = self.lang.join(c.pieces)
+            ended = joined[-1:] in SENT_END if self.lang.is_ja else self.lang.ends_sentence(joined, more=True)
+            if self.lang.units(joined) >= 12 and ended and self.hold is None:
                 return out + self._show() + self._close("auto")
         return out + self._show()
 
@@ -269,13 +265,13 @@ class SentenceBuilder:
             c.pieces.append(c.partial)
             c.partial = ""
         c.t1 = max(c.t1, p.speech_end)
-        text = clean_ja("".join(c.pieces))
+        text = self.lang.join(c.pieces)
         if not text:
             return self._close(p.reason)
         if p.reason in ("force", "hard", "end"):
             return self._show() + self._close(p.reason)
-        over = (c.t1 - c.t0) >= self.max_secs or len(text) >= self.max_chars
-        if looks_complete(text) or over or self.merge_extra <= 0:
+        over = (c.t1 - c.t0) >= self.max_secs or self.lang.units(text) >= self.max_chars
+        if looks_complete(text, lang=self.lang) or over or self.merge_extra <= 0:
             return self._show() + self._close(p.reason)
         c.open_tail = True
         deadline = p.speech_end + self.merge_gap

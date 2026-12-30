@@ -63,3 +63,22 @@ def test_generic():
 def test_unknown_style():
     with pytest.raises(ValueError):
         prompts.build("nope", "x")
+
+
+def test_generic_prompt_names_the_language():
+    ja, en = (prompts.build("generic", "x", lang=n)[0]["content"] for n in ("日语", "英语"))
+    assert "输入是日语语音识别" in ja and en == ja.replace("日语", "英语")
+    assert prompts.build("generic", "x")[0]["content"] == ja
+
+
+def test_phone_numbers_and_dates_are_not_echoes():
+    from livesubs.translate import guards
+    assert not guards.is_echo("2026-12-30 12:30", "2026-12-30 12:30")
+    assert guards.is_echo("We really need to talk.", "We really need to talk.")
+
+
+def test_short_untranslated_sentences_are_echoes():
+    from livesubs.translate import guards
+    for s in ("How are you?", "Are you sure?", "See you later."):
+        assert guards.is_echo(s, s)
+    assert not guards.is_echo("123-456-7890", "123-456-7890") and not guards.is_echo("OK.", "OK.")

@@ -11,6 +11,6 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>live-subs 需要听电脑正在播放的声音，用来生成日语和中文字幕。声音只在本机处理。</string>
+	<string>live-subs 需要听电脑正在播放的声音，用来生成原文和中文字幕。默认只在本机处理；只有选了 realtime 档才会把声音发给 OpenAI。</string>
 </dict>
 </plist>

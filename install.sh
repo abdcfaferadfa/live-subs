@@ -5,17 +5,21 @@
 #   ./install.sh            全部装（翻译模型只下 1.8B 小模型，1.1 GB）
 #   ./install.sh --with-7b  另外再下可选的 7B 大模型（5.1 GB），下了才能用 --profile local7b。
 #                           它翻得好一点，但要占约 5.7 GB 内存，16G 内存的电脑上会明显变卡。
+#   ./install.sh --lang en  语音包下英语的（默认日语）。以后想加别的语言：livesubs setup --lang ko
 # 以前的 ./install.sh --lite 现在和不带参数一样（带上也不报错）。
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 WITH_7B=0
-for a in "$@"; do
-  case "$a" in
+LANG_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
     --with-7b) WITH_7B=1 ;;
     --lite) ;;
-    *) echo "不认识的参数：$a（可以用的：--with-7b）"; exit 2 ;;
+    --lang) [ $# -ge 2 ] || { echo "--lang 后面要写语言，例如 --lang en"; exit 2; }; LANG_ARGS=(--lang "$2"); shift ;;
+    *) echo "不认识的参数：$1（可以用的：--with-7b、--lang en）"; exit 2 ;;
   esac
+  shift
 done
 
 say() { printf '\n== %s\n' "$1"; }
@@ -72,14 +76,14 @@ else
 fi
 
 say "4/5 编译 + 语音包 + 默认配置"
-./bin/livesubs setup
+./bin/livesubs setup ${LANG_ARGS[@]+"${LANG_ARGS[@]}"}
 
 say "5/5 跑一遍单元测试"
 .venv/bin/python -m pytest -q -m "not slow" 2>&1 | tail -1
 
 echo
 echo "装好了。"
-echo "  开字幕：$ROOT/bin/livesubs start"
+echo "  开字幕：$ROOT/bin/livesubs start${LANG_ARGS[*]:+ ${LANG_ARGS[*]}}"
 echo "  关字幕：$ROOT/bin/livesubs stop"
 echo "  自检：  $ROOT/bin/livesubs doctor"
 echo "说明书：$ROOT/README.md"

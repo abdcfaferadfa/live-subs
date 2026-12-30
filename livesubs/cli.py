@@ -1,4 +1,4 @@
-"""livesubs 命令：setup / doctor / start / stop / status。"""
+"""livesubs 命令：setup / doctor / langs / start / stop / status。"""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import doctor, paths, procs
+from .lang import LANGS, resolve
 
 
 PROFILE_LABELS = {"local": "本地小模型", "local7b": "本地 7B", "gpt": "GPT", "realtime": "实时同传"}
@@ -62,7 +63,16 @@ def _section_overrides(args) -> dict:
         out.setdefault(section, {})[name] = v
     if getattr(args, "zh_only", False):
         out.setdefault("overlay", {})["show_ja"] = False
+    if getattr(args, "lang", None):
+        out.setdefault("asr", {})["locale"] = _resolve_lang(args.lang)
     return out
+
+
+def _resolve_lang(s: str) -> str:
+    try:
+        return resolve(s).locale
+    except ValueError as e:
+        raise config_mod.ConfigError(f"--lang：{e}") from e
 
 
 def cmd_start(args) -> int:
@@ -106,6 +116,7 @@ def cmd_start(args) -> int:
             print("前台运行中，按 Ctrl-C 停止。")
             if cfg["profile"] == "realtime":
                 print(RT_PRIVACY_NOTE)
+                print(_rt_lang_note(config_mod.lang_of(cfg).name))
             return engine.run(cfg, _opts(args, section_overrides))
         if isinstance(res, int):
             return res
@@ -188,6 +199,10 @@ _RUN_FOREGROUND = object()
 RT_PRIVACY_NOTE = "注意：这一档会把电脑放出的声音发给 OpenAI，按分钟收费。打电话、开会前记得 stop。"
 
 
+def _rt_lang_note(name: str) -> str:
+    return f"放什么语言会自动判断。万一断线要退回普通识别，会按{name}听；看别的语言请加 --lang（代码看 livesubs langs）。"
+
+
 def _wait_started(p) -> int:
     print("正在启动字幕服务", end="", flush=True)
     last_phase = None
@@ -198,9 +213,12 @@ def _wait_started(p) -> int:
         if st.get("ready") and st.get("pid") == p.pid:
             print()
             label = PROFILE_LABELS.get(st.get("profile"), st.get("profile"))
-            print(f"字幕已开启 · {label}（pid {p.pid}）。停止：livesubs stop；查看：livesubs status")
-            if st.get("profile") == "realtime" and not st.get("rt_fallback"):
+            rt = st.get("profile") == "realtime" and not st.get("rt_fallback")
+            heard = "自动判断语言" if rt else st.get("lang")
+            print(f"字幕已开启 · {label} · {heard}（pid {p.pid}）。停止：livesubs stop；查看：livesubs status")
+            if rt:
                 print(RT_PRIVACY_NOTE)
+                print(_rt_lang_note(st.get("lang")))
             for w in st.get("warnings") or []:
                 print("! " + w)
             return 0
@@ -315,7 +333,8 @@ def cmd_status(args) -> int:
         print(f"字幕服务正在启动（pid {pid}）：{st.get('phase') or ''}")
         return 0
     print(f"字幕服务运行中（pid {pid}），已运行 {_fmt_secs(time.time() - st.get('started', time.time()))}")
-    print(f"  档位：{label}{'' if st.get('draft') else '（不出半句）'}"
+    heard = "自动判断" if st.get("profile") == "realtime" and not st.get("rt_fallback") else st.get("lang", "日语")
+    print(f"  档位：{label}{'' if st.get('draft') else '（不出半句）'}，语言：{heard}"
           + ("，GPT 连不上，正在用本地回退" if st.get("degraded") else ""))
     cap = st.get("capture") or {}
     if cap:
@@ -332,7 +351,7 @@ def cmd_status(args) -> int:
     print(f"  已出字幕 {st.get('sentences', 0)} 句" + (f"，过滤掉 {sum((st.get('dropped') or {}).values())} 句"
                                                   if st.get("dropped") else ""))
     if st.get("zh_median_ms") is not None:
-        print(f"  最近 20 句延迟（中位数）：日语定稿 {st.get('ja_median_ms')} 毫秒，中文整句 {st['zh_median_ms']} 毫秒")
+        print(f"  最近 20 句延迟（中位数）：原文定稿 {st.get('ja_median_ms')} 毫秒，中文整句 {st['zh_median_ms']} 毫秒")
     rss = st.get("rss_mb") or {}
     if rss:
         print("  内存：" + "，".join(f"{k} {v:.0f} MB" for k, v in rss.items() if v))
@@ -364,9 +383,12 @@ def cmd_setup(args) -> int:
     print("2/5 检查翻译模型")
     try:
         cfg = config_mod.load()
+        if args.lang:
+            cfg["asr"]["locale"] = _resolve_lang(args.lang)
     except config_mod.ConfigError as e:
         print(f"配置有问题：{e}")
         return 2
+    lang, flag = config_mod.lang_of(cfg), doctor.setup_flag(cfg)
     missing = False
     for name in (n for n, b in cfg["backend"].items() if "launch" in b):
         msg = doctor.model_check(cfg, name)
@@ -383,17 +405,21 @@ def cmd_setup(args) -> int:
         ok = bool(shutil.which(exe))
         print(f"  {'✓' if ok else '✗'} {exe}" + ("" if ok else f"（请运行 {fix}）"))
         missing |= not ok
-    print("4/5 检查苹果日语语音包")
+    print(f"4/5 检查苹果{lang.name}语音包")
     ok = doctor.asr_pack_installed(cfg["asr"]["locale"])
     if ok:
         print("  ✓ 已装")
     else:
-        print("  没装，正在下载（不用 sudo）…")
+        print("  没装，正在下载（约 350 MB，由系统保管，不用 sudo）…")
         r = subprocess.run([str(paths.BIN / "asrd"), cfg["asr"]["locale"], "--install"])
-        print("  ✓ 装好了" if r.returncode == 0 else "  ✗ 没装成，稍后再运行一次 livesubs setup")
+        if r.returncode == 4:
+            print(f"  ✗ 苹果的识别听不了{lang.name}。运行 livesubs langs 看能用哪些语言")
+        else:
+            print("  ✓ 装好了" if r.returncode == 0 else f"  ✗ 没装成，稍后再运行一次 livesubs setup{flag}")
         missing |= r.returncode != 0
     print("5/5 配置文件和测试音")
-    wrote = config_mod.write_default(paths.CONFIG_FILE)
+    wrote = config_mod.write_default(paths.CONFIG_FILE, cfg["asr"]["locale"])
+    flag = doctor.setup_flag(cfg)            # 配置里已经是这种语言的话，启动时就不用再加 --lang
     if paths.OPENAI_ENV.exists():
         os.chmod(paths.OPENAI_ENV, 0o600)        # key 文件只让自己读
     print(f"  {'写了一份默认配置' if wrote else '配置已存在，没动'}：{paths.CONFIG_FILE}")
@@ -402,9 +428,41 @@ def cmd_setup(args) -> int:
     if missing:
         print("还有没准备好的东西（见上面的 ✗）。补好后再运行一次。")
         return 1
-    print("准备好了。开字幕：" + str(paths.BIN / "livesubs") + " start")
+    print("准备好了。开字幕：" + str(paths.BIN / "livesubs") + " start" + flag)
+    if flag:
+        print(f"（想每次都听{lang.name}、不用加 --lang：把 {paths.CONFIG_FILE} 里 [asr] 的 locale 改成 \"{lang.locale}\"）")
     print("想少打字可以自己加个别名（不会自动改你的 shell 配置）：")
     print(f"  echo \"alias livesubs='{paths.BIN / 'livesubs'}'\" >> ~/.zshrc")
+    print("  （加完要新开一个终端窗口才能用）")
+    return 0
+
+
+def cmd_langs(args) -> int:
+    """列出能听的语言。"""
+    rows = doctor.list_locales()
+    if rows is None:
+        print("查不到。识别程序还没编译，或者是旧版的：请先运行 livesubs setup")
+        return 1
+    found: dict[str, list[dict]] = {}
+    for r in rows:
+        try:
+            found.setdefault(resolve(r["locale"]).code, []).append(r)
+        except ValueError:
+            pass            # 普通话不用翻；苹果列表里几个没有中文名的方言也不列
+    print("能听的语言（用法：livesubs start --lang 代码）")
+    for installed in (True, False):
+        print("\n已经能用：" if installed else "\n要先下载语音包（livesubs setup --lang 代码，每种约 350 MB）：")
+        for code in LANGS:
+            rs = found.get(code, [])
+            if not rs or any(r["installed"] for r in rs) != installed:
+                continue
+            regions = [r["locale"] for r in rs if r["installed"] or not installed]
+            # 只写 en 用的是默认地区 en-US；装的是别的地区（en-GB）时，要把地区写全才能用
+            use = regions[0] if installed and LANGS[code].locale not in regions else code
+            print(f"  {use:<4} {LANGS[code].name}" + (f"（{' '.join(regions)}）" if len(regions) > 1 else "")
+                  + ("  *" if all(r["dictation"] for r in rs) else ""))
+    print("\n带 * 的用的是系统「听写」那个识别器：原文标点很少，准确率可能差一些。")
+    print("realtime 档（--profile realtime）会自动判断语言，不用下载语音包。")
     return 0
 
 
@@ -418,12 +476,13 @@ def cmd_doctor(args) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="livesubs", description="把电脑正在放的日语声音变成日语 + 中文双行字幕")
+    ap = argparse.ArgumentParser(prog="livesubs", description="把电脑正在放的外语声音变成「原文 + 中文」双行字幕（默认听日语）")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("start", help="开字幕（后台运行）")
     s.add_argument("--profile", help="档位：local（本地小模型，默认；写 lite 也一样）/ local7b（本地 7B，好一点但卡，要先 ./install.sh --with-7b）/ gpt / realtime（实时同传，按分钟收费）")
+    s.add_argument("--lang", metavar="代码", help="听什么语言：en / ko / fr …，默认日语（livesubs langs 看全部；想一直这样：配置里 [asr] locale）")
     s.add_argument("--no-draft", action="store_true", help="不出半句中文")
-    s.add_argument("--zh-only", action="store_true", help="字幕条只显示中文，不显示日语原文（想一直这样：配置里 [overlay] show_ja = false）")
+    s.add_argument("--zh-only", action="store_true", help="字幕条只显示中文，不显示原文（想一直这样：配置里 [overlay] show_ja = false）")
     s.add_argument("--record", action="store_true", help="把字幕存成 .jsonl 和 .srt")
     s.add_argument("--foreground", action="store_true", help="不进后台，Ctrl-C 停")
     s.add_argument("--file", help="离线模式：读一个音频/视频文件，出双语 .srt")
@@ -444,7 +503,10 @@ def main(argv=None) -> int:
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
     s = sub.add_parser("setup", help="一次性准备（可重复运行）")
+    s.add_argument("--lang", metavar="代码", help="下载哪种语言的语音包，默认是配置里写的那种")
     s.set_defaults(fn=cmd_setup)
+    s = sub.add_parser("langs", help="列出能听的语言")
+    s.set_defaults(fn=cmd_langs)
     s = sub.add_parser("doctor", help="自检")
     s.add_argument("--gpt", action="store_true", help="真调一次 GPT 试试")
     s.add_argument("--realtime", action="store_true", help="试连一次实时同传（只握手，不发声音，不花钱）")

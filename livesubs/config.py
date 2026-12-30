@@ -5,6 +5,8 @@ import copy
 import tomllib
 from pathlib import Path
 
+from .lang import Lang, resolve
+
 DEFAULT_TOML = '''\
 # live-subs 配置。改完要重启（livesubs stop 再 livesubs start）才生效。
 # 删掉某一行 = 用默认值。
@@ -31,10 +33,10 @@ merge_gap_ms = 400           # 设成 800：话没说完的片段多等 0.4 秒�
 min_speech_ms = 250
 
 [asr]
-locale = "ja-JP"
+locale = "ja-JP"             # 听什么语言：ja / en / ko / fr …（livesubs langs 看全部）。只想这一次换：start --lang en
 mode = "dual"                # dual = 快的出临时字 + 准的出定稿；fast_only = 只开快的
 feed_ms = 96
-split_over_chars = 40
+split_over_chars = 40        # 这里和下面的「几个字」都按日语字算；英语等字母文字自动换算（1 个字约等于 2.2 个字母）
 
 [translate]
 context_window_secs = 90
@@ -88,10 +90,10 @@ final = "openai"
 draft = "sr"
 fallback = "sr"
 
-[realtime]                   # --profile realtime：把电脑放出的声音直接发给 OpenAI 实时同传，日语和中文都由它出
+[realtime]                   # --profile realtime：把电脑放出的声音直接发给 OpenAI 实时同传，原文和中文都由它出；自动判断是什么语言
 url = "wss://api.openai.com/v1/realtime/translations"
 model = "gpt-realtime-translate"
-transcription_model = "gpt-realtime-whisper"   # 出日语原文用的模型
+transcription_model = "gpt-realtime-whisper"   # 出原文用的模型
 target_language = "zh"
 api_key_env = "OPENAI_API_KEY"
 idle_close_secs = 45.0       # 省钱：连续这么多秒没有人声就断开，再有人说话自动连上；0 = 一直连着
@@ -101,9 +103,9 @@ price_per_minute = 0.034     # 每分钟多少美元（只用来算 status 里�
 connect_timeout = 6.0
 max_failures = 3             # 连续断线这么多次就退回 gpt 档
 max_sessions_per_minute = 6  # 60 秒内最多连这么多次，超了就退回 gpt 档（防止服务器一连上就断、反复重连）
-ja_max_chars = 44            # 一句日语最多这么多字，超了在逗号处切开
+ja_max_chars = 44            # 一句原文最多这么多字，超了在逗号处切开（ja 开头的几项管的都是「原文」，不只是日语）
 zh_max_chars = 34
-pair_lag_secs = 1.5          # 写记录时日中句子配对：中文一般比日语晚这么多秒
+pair_lag_secs = 1.5          # 写记录时原文和中文配对：中文一般比原文晚这么多秒
 
 [overlay]
 ja_font_size = 22
@@ -114,7 +116,7 @@ bottom_margin = 60
 max_entries = 2
 linger_secs = 5
 idle_hide_secs = 6
-show_ja = true               # 关掉就只显示中文
+show_ja = true               # 要不要显示原文；关掉就只显示中文
 click_through = false        # true = 鼠标能穿过字幕条点到下面的视频（但字幕条就拖不动了）
 '''
 
@@ -234,6 +236,10 @@ def validate(cfg: dict):
             for k in LAUNCH_FIELDS:
                 if k not in b["launch"]:
                     raise ConfigError(f"[backend.{name}] launch 里缺少 {k}（要有 model、port、ctx 三项）")
+    try:
+        cfg["asr"]["locale"] = resolve(cfg["asr"]["locale"]).locale       # en → en-US
+    except ValueError as e:
+        raise ConfigError(f"[asr] locale：{e}") from e
     if cfg["asr"]["mode"] not in ("dual", "fast_only"):
         raise ConfigError("[asr] mode 只能是 dual 或 fast_only")
     v = cfg["vad"]
@@ -296,13 +302,18 @@ def load(path: Path | None = None, overrides: dict | None = None) -> dict:
     return cfg
 
 
-def write_default(path: Path) -> bool:
-    """没有配置文件时写一份带注释的默认配置。已有就不动。"""
+def write_default(path: Path, locale: str = "ja-JP") -> bool:
+    """没有配置文件时写一份带注释的默认配置（locale：安装时选的语言）。已有就不动。"""
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(DEFAULT_TOML, encoding="utf-8")
+    path.write_text(DEFAULT_TOML.replace('locale = "ja-JP"', f'locale = "{locale}"', 1), encoding="utf-8")
     return True
+
+
+def lang_of(cfg: dict) -> Lang:
+    """现在听的是什么语言。"""
+    return resolve(cfg["asr"]["locale"])
 
 
 def profile_backends(cfg: dict, profile: str | None = None) -> list[str]:

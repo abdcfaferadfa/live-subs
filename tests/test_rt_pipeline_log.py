@@ -82,3 +82,13 @@ def test_both_streams_never_warn(tmp_path, caplog):
     delta(p, "ja", "これは十分に長い日本語の原文です。")
     p.tick(time.monotonic() + 60)
     assert not [c for c in eng.overlay.calls if c[0] == "status"]
+
+
+def test_label_when_audio_is_not_japanese(tmp_path, caplog):
+    eng, p = make(tmp_path)
+    caplog.set_level(logging.INFO, logger="test-rt-pipeline")
+    p.on_event({"type": "state", "state": "live"})
+    delta(p, "ja", "Good morning everyone, how are you? Did you sleep well last night? ")
+    p.on_event({"type": "state", "state": "standby"})
+    line = [r.getMessage() for r in caplog.records if "会话收到" in r.getMessage()][0]
+    assert "原文" in line and "日语原文" not in line

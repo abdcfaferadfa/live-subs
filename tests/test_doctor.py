@@ -80,3 +80,41 @@ def test_incomplete_7b_points_at_with_7b(env, monkeypatch):
     monkeypatch.setattr(config, "MODEL_SIZES", {config.MODEL_7B: 5_145_531_232})
     msg = doctor.model_check(env("local7b"), "hy7")
     assert "不完整" in msg and "./install.sh --with-7b" in msg
+
+
+def _asrd_returns(monkeypatch, code, stdout=""):
+    from types import SimpleNamespace
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=code, stdout=stdout))
+
+
+def test_missing_pack_message_tells_the_right_command(monkeypatch):
+    cfg = config.merge({"asr": {"locale": "ko"}})
+    _asrd_returns(monkeypatch, 3)
+    msg = doctor.asr_pack_problem(cfg)
+    assert "韩语语音包没装" in msg and "livesubs setup --lang ko" in msg
+    _asrd_returns(monkeypatch, 4)
+    assert "听不了韩语" in doctor.asr_pack_problem(cfg)
+    _asrd_returns(monkeypatch, 3)
+    assert "livesubs setup（" in doctor.asr_pack_problem(config.merge({}))          # 默认语言不用带 --lang
+    assert "--lang en-GB" in doctor.asr_pack_problem(config.merge({"asr": {"locale": "en-GB"}}))
+
+
+def test_list_locales_with_old_asrd(monkeypatch):
+    _asrd_returns(monkeypatch, 1, '{"t":"error"}')
+    assert doctor.list_locales() is None
+    _asrd_returns(monkeypatch, 0, "not json")
+    assert doctor.list_locales() is None
+    _asrd_returns(monkeypatch, 0, '{"locales":[{"locale":"en-US","installed":true,"dictation":false}]}')
+    assert doctor.list_locales()[0]["locale"] == "en-US"
+
+
+def test_realtime_starts_without_the_speech_pack(monkeypatch, tmp_path):
+    """realtime 用不到语音包，只有断线退回时才要：只提醒，不拦着。"""
+    (tmp_path / "asrd").touch()                 # 没编译过也能测
+    monkeypatch.setattr(doctor.paths, "BIN", tmp_path)
+    monkeypatch.setattr(doctor, "asr_pack_installed", lambda locale: False)
+    _asrd_returns(monkeypatch, 3)
+    for profile, blocked in (("realtime", False), ("local", True)):
+        errors, warnings = doctor.preflight(config.merge({"profile": profile, "asr": {"locale": "ko"}}))[:2]
+        assert any("韩语语音包没装" in e for e in errors) == blocked
+        assert any("韩语语音包没装" in w for w in warnings) != blocked

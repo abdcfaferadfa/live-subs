@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import time
 
+from . import config as config_mod
 from . import paths
 from .rt_client import RealtimeClient
 from .rt_text import Pairer, RollingLine, StreamSplitter
@@ -15,7 +16,7 @@ from .rt_usage import UsageMeter
 
 SPLIT_IDLE_SECS = 6.0          # 半句话挂这么久没有新字就收句（实测一句话中间最长停过 4.4 秒）
 RENDER_EVERY = 0.25
-ONE_SIDED_SECS = 12.0          # 连着这么久只来了一路字（只有中文或只有日语）就报警
+ONE_SIDED_SECS = 12.0          # 连着这么久只来了一路字（只有中文或只有原文）就报警
 ONE_SIDED_MIN_CHARS = 15       # 另一路至少已经来了这么多字才算数（免得刚开口就报）
 
 
@@ -26,7 +27,9 @@ class RtPipeline:
         self.meter = meter
         self.client = RealtimeClient(r, api_key, emit=lambda ev: eng.put(("rt", self, ev)), meter=meter,
                                      log=eng.log, finish_wait=15.0)
-        self.split = {"ja": StreamSplitter(r["ja_max_chars"], SPLIT_IDLE_SECS),
+        self.lang = config_mod.lang_of(eng.cfg)       # 用户说要听的语言；真正放的是什么由服务器自动判断
+        # "ja" 这一路是原文（不一定是日语，名字没改是为了老记录、老配置还能用）
+        self.split = {"ja": StreamSplitter(r["ja_max_chars"], SPLIT_IDLE_SECS, source=True, west=self.lang.spaced),
                       "zh": StreamSplitter(r["zh_max_chars"], SPLIT_IDLE_SECS)}
         # 字幕条一行最多放两行字：滚动行控制在一句半以内，免得被字幕窗从头截掉
         self.line = {"ja": RollingLine(int(r["ja_max_chars"] * 1.5)), "zh": RollingLine(int(r["zh_max_chars"] * 1.5))}
@@ -47,6 +50,11 @@ class RtPipeline:
         self._sess_start = None
         self._sess_n = 0
         self._warned_one_sided = False
+
+    @property
+    def src(self) -> str:
+        """原文那一路在日志和提示里叫什么。听到的明显不是日语时，不能还说「日语原文」。"""
+        return "原文" if self.split["ja"].west != self.lang.spaced else f"{self.lang.name}原文"
 
     def start(self):
         self.client.start()
@@ -91,7 +99,7 @@ class RtPipeline:
         self.line[k].add(s.text, now)
         self.pairer.add(k, s)
         if self.eng.debug:
-            self.eng.log.info("同传 %s [%.1f-%.1f] %s", "日" if k == "ja" else "中", s.t0, s.t1, s.text)
+            self.eng.log.info("同传 %s [%.1f-%.1f] %s", "原" if k == "ja" else "中", s.t0, s.t1, s.text)
 
     def _log_session(self):
         """一次会话结束：记下两路各收到多少字（不写内容）。"""
@@ -103,11 +111,11 @@ class RtPipeline:
         def first(k):
             t = self._sess_first[k]
             return "没来过" if t is None else f"连上后 {t - self._sess_start:.1f} 秒来第一个字"
-        self.eng.log.info("同传第 %d 次会话收到：日语原文 %d 字（%s），中文译文 %d 字（%s）；这次运行累计 日语 %d 句、中文 %d 句",
-                          self._sess_n, ja, first("ja"), zh, first("zh"), self.counts["ja"], self.counts["zh"])
+        self.eng.log.info("同传第 %d 次会话收到：%s %d 字（%s），中文译文 %d 字（%s）；这次运行累计 原文 %d 句、中文 %d 句",
+                          self._sess_n, self.src, ja, first("ja"), zh, first("zh"), self.counts["ja"], self.counts["zh"])
         if (ja == 0) != (zh == 0) and max(ja, zh) >= ONE_SIDED_MIN_CHARS:
             self.eng.log.warning("同传第 %d 次会话只收到了%s，%s一个字都没有（会话长 %.0f 秒）", self._sess_n,
-                                 "中文译文" if ja == 0 else "日语原文", "日语原文" if ja == 0 else "中文译文",
+                                 "中文译文" if ja == 0 else self.src, self.src if ja == 0 else "中文译文",
                                  now - self._sess_start)
         self._sess_start = None
 
@@ -123,9 +131,9 @@ class RtPipeline:
         if t0 is None or self._sess_chars[have] < ONE_SIDED_MIN_CHARS or now - t0 < ONE_SIDED_SECS:
             return
         self._warned_one_sided = True
-        missing = "日语原文" if have == "zh" else "中文译文"
+        missing = self.src if have == "zh" else "中文译文"
         self.eng.log.warning("同传：%s已经来了 %d 字、过了 %.0f 秒，%s那一路还一个字都没有",
-                             "中文译文" if have == "zh" else "日语原文", self._sess_chars[have], now - t0, missing)
+                             "中文译文" if have == "zh" else self.src, self._sess_chars[have], now - t0, missing)
         self.eng.overlay.status(f"没有收到{missing}（详情见 data/logs/engine.log）", "warn", 8)
 
     def tick(self, now: float):
@@ -140,7 +148,7 @@ class RtPipeline:
 
     def _render(self, now: float):
         self._last_render = now
-        ja, _ = self.line["ja"].render(self.split["ja"].partial, now)
+        ja, _ = self.line["ja"].render(self.split["ja"].partial, now, west=self.split["ja"].west)
         zh, _ = self.line["zh"].render(self.split["zh"].partial, now)
         if not (ja or zh):
             self._shown = None          # 两行都过期了：下次哪怕是一模一样的一句也要重新显示

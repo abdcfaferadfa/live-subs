@@ -32,6 +32,8 @@ from .translate.backend import Backend, load_api_key
 from .translate.scheduler import Scheduler
 from .vad import Vad
 
+ASR_READY_SECS = 20          # 识别进程重启后最多等这么久
+DICTATION_FAST_SPEED = 6     # --fast 时听写识别器最多按几倍速喂：实测一口气灌进去它会卡住不定稿，16 倍以内都正常
 RESTART_DELAYS = [1, 2, 5, 5, 5]
 STABLE_SECS = 60               # 子进程稳定跑满这么久，「连续重启次数」清零
 MAX_GAP_FILL_SECS = 30         # 抓声音的进程重启时，最多按这么长补静音
@@ -107,6 +109,7 @@ class Engine:
         self.feed_buf = bytearray()
         self.feed_frames = 0
         self.feed_every = max(1, round(cfg["asr"]["feed_ms"] / 32))
+        self.lang = config_mod.lang_of(cfg)       # 听什么语言（realtime 档自己会判断，退回普通链路时才用得到）
         self.entries: dict[int, Entry] = {}
         self.recent_kept: list[tuple[float, str]] = []
         self.overlay = NullOverlay()
@@ -160,7 +163,7 @@ class Engine:
                                        max_secs=v["force_flush_secs"], max_chars=self.cfg["asr"]["split_over_chars"],
                                        # --fast 时声音是一口气灌进去的，识别要追一会儿，不能按 3 秒算超时
                                        flush_timeout=60.0 if self.fast else 3.0,
-                                       voiced_fn=self.seg.voiced_between)
+                                       voiced_fn=self.seg.voiced_between, lang=self.lang)
 
     # ------------------------------------------------------------------ 小工具
     def next_id(self) -> int:
@@ -388,17 +391,20 @@ class Engine:
             self.warnings["realtime"] = f"实时同传没在用：{detail}。现在是{using}翻译。"
         else:
             self.warnings["realtime"] = f"实时同传没在用（{text}），现在是{using}翻译。下次 start 会再试。"
-        self._rt_notice = f"实时同传不可用（{text}），已换成{using}翻译"
+        # 实时同传自己会判断语言，普通链路不会：说清楚现在按什么语言听，不然看英语节目会出一堆瞎编的日语
+        listen = f"现在按{self.lang.name}听；放的不是{self.lang.name}的话，stop 后加 --lang 重开（代码看 livesubs langs）"
+        self.warnings["realtime"] += listen + "。"
+        self._rt_notice = f"实时同传不可用（{text}），已换成{using}翻译，按{self.lang.name}听"
 
     def _start_classic(self):
         mgr = _Manager(self)
         self.scheduler = Scheduler(self.backends, self.profile, emit=lambda ev: self.put(("tr", ev)),
                                    cfg=self.cfg["translate"], manager=mgr, draft_enabled=self.draft_enabled,
-                                   fast=self.fast)
+                                   fast=self.fast, lang=self.lang)
         self.write_state(phase="正在启动识别")
         self.start_asr()
         if not self.asr.ready.wait(20):
-            raise RuntimeError("识别程序 asrd 没能启动（日语语音包装了吗？运行 livesubs doctor 看看）")
+            raise RuntimeError(f"识别程序 asrd 没能启动（{self.lang.name}语音包装了吗？运行 livesubs langs 看看）")
 
     def on_rt(self, rtp, ev: dict):
         if rtp is not self.rtp:
@@ -515,20 +521,22 @@ class Engine:
         pull = self.fast
         while not self.stopping:
             gated = pull and (self.builder.busy() or (self.scheduler.queue_len() > 3))
-            can_pull = pull and not gated and not self.eof
+            can_pull = pull and not gated and not self.eof and self._asr_ready()
             try:
                 self.handle(self.q.get_nowait() if can_pull else self.q.get(timeout=0.02))
                 for _ in range(500):
                     self.handle(self.q.get_nowait())
             except queue.Empty:
                 pass
-            if can_pull:
+            if can_pull and self._asr_ready():      # 再看一次：刚处理的事件里可能换了识别进程
                 for _ in range(8):
                     frame = self.source.read_frame()
                     if frame is None:
                         self.on_eof()
                         break
                     self.on_audio(frame, time.monotonic())
+                    if self.asr and self.asr.dictation:
+                        time.sleep(FRAME_SECS / DICTATION_FAST_SPEED)
                     if self.builder.busy():
                         break
             if pull and self.builder.busy() and self.asr:
@@ -542,6 +550,18 @@ class Engine:
             self.tick()
             if self.eof and self.finished():
                 break
+
+    def _asr_ready(self) -> bool:
+        """--fast 只在识别进程准备好以后才往前读文件：没准备好就读，一就绪就是一大口，听写识别器会卡住。"""
+        a = self.asr
+        if a is None:
+            return True                 # realtime 档：没有识别进程
+        if a.ready.is_set():
+            return a.proc.poll() is None        # 已经退出的：等退出事件来了再重启
+        if a.proc.poll() is None and time.monotonic() - self.child_started["asrd"] > ASR_READY_SECS:
+            self.log.error("识别进程 %d 秒还没准备好，换一个", ASR_READY_SECS)
+            self.restart_asr()          # 连续太多次会自己放弃
+        return False
 
     def finished(self) -> bool:
         if time.monotonic() - self.eof_wall > 90:
@@ -700,8 +720,10 @@ class Engine:
 
     def on_closed(self, c):
         now = time.monotonic()
-        text = filters.normalize_numbers(filters.collapse_repeats(c.text))
-        reason = filters.drop_reason(text, c.t1 - c.t0, c.voiced, self.recent_kept, c.t1)
+        text = filters.collapse_repeats(c.text)
+        if self.lang.is_ja:
+            text = filters.normalize_numbers(text)
+        reason = filters.drop_reason(text, c.t1 - c.t0, c.voiced, self.recent_kept, c.t1, lang=self.lang)
         if self.debug:
             self.log.info("收句 #%d [%.2f-%.2f] %s%s", c.id, c.t0, c.t1, text, f" → 丢弃 {reason}" if reason else "")
         else:
@@ -718,7 +740,7 @@ class Engine:
         self.recent_kept.append((c.t1, text))
         del self.recent_kept[:-4]
         wall_end = self.wall_of(c.t1)
-        parts = filters.split_long(text, self.cfg["asr"]["split_over_chars"]) or [text]
+        parts = filters.split_long(text, self.cfg["asr"]["split_over_chars"], lang=self.lang) or [text]
         total = sum(len(p) for p in parts)
         pos = 0
         for i, part in enumerate(parts):
@@ -948,7 +970,7 @@ class Engine:
         st = {
             "running": not failed, "ready": self.ready, "failed": failed, "phase": phase,
             "pid": os.getpid(), "started": self.started_wall, "updated": time.time(),
-            "profile": self.profile_name, "draft": self.draft_enabled, "children": kids,
+            "profile": self.profile_name, "lang": self.lang.name, "draft": self.draft_enabled, "children": kids,
             "capture": self.cap, "speaking": self.seg.speaking, "audio_secs": round(self.t, 1),
             "sentences": self.kept, "dropped": self.dropped,
             "zh_median_ms": round(statistics.median(self.m_zh_done[-20:])) if self.m_zh_done else None,
@@ -1150,6 +1172,7 @@ def main():
     cfg = config_mod.load(Path(opts["config"]) if opts.get("config") else None, overrides)
     for section, kv in (opts.get("section_overrides") or {}).items():
         cfg[section].update(kv)
+    config_mod.validate(cfg)
     if opts.get("port_offset"):
         config_mod.shift_ports(cfg, int(opts["port_offset"]))
     sys.exit(run(cfg, opts))

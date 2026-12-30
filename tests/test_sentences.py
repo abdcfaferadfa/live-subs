@@ -1,4 +1,5 @@
 from livesubs.sentences import SentenceBuilder, clean_ja
+from livesubs.lang import resolve
 
 
 def make(**kw):
@@ -326,3 +327,20 @@ def test_voiced_comes_from_the_sentence_own_time_range():
     b.on_flushed(2, wall=101.3)
     c = closes(b.tick(4.6, 101.5, voiced_total=3.5))
     assert c[0].text == "はい。" and c[0].voiced == 0.5 and spans["last"][0] < 3.5 < 4.0 < spans["last"][1]
+
+
+def test_english_pieces_are_joined_with_spaces():
+    b = make(lang=resolve("en"))
+    b.on_speech_start(0.0)
+    show = b.on_final("Good morning.", 0.0, 1.0)
+    show = b.on_partial("today I want", 1.2, True)
+    assert show[-1][2] == "Good morning. today I want"
+    out = b.on_final(". Today I want to talk about sleep.", 1.2, 4.0)      # 够长、有句尾标点：当场收句
+    closed = [a[1] for a in out if a[0] == "close"]
+    assert closed and closed[0].text == "Good morning. Today I want to talk about sleep."
+
+
+def test_english_abbreviation_does_not_close():
+    b = make(lang=resolve("en"))
+    out = b.on_final("According to what we heard from Dr.", 0.0, 2.0)
+    assert not [a for a in out if a[0] == "close"]

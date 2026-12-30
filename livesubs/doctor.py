@@ -1,6 +1,7 @@
 """启动前检查 + 自检。"""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,8 +52,46 @@ def asr_pack_installed(locale: str) -> bool | None:
     if not asrd.exists():
         return None
     try:
-        return subprocess.run([str(asrd), locale, "--check"], timeout=30).returncode == 0
+        return subprocess.run([str(asrd), locale, "--check"], timeout=30, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL).returncode == 0
     except Exception:
+        return None
+
+
+def asr_pack_problem(cfg: dict) -> str:
+    """语音包没装时给用户看的话。"""
+    lang = config_mod.lang_of(cfg)
+    try:
+        rc = subprocess.run([str(paths.BIN / "asrd"), lang.locale, "--check"], timeout=30, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    except Exception:
+        rc = None
+    if rc == 4:
+        return f"苹果的识别听不了{lang.name}（{lang.locale}）。运行 livesubs langs 看能用哪些语言"
+    return (f"{lang.name}语音包没装。请先运行 livesubs setup{setup_flag(cfg)}"
+            f"（会下载苹果的{lang.name}语音包，约 350 MB）")
+
+
+def setup_flag(cfg: dict) -> str:
+    """命令后面要不要跟 --lang：和配置文件里写的（或默认的）一样就不用。"""
+    lang = config_mod.lang_of(cfg)
+    try:
+        same = config_mod.lang_of(config_mod.load()) == lang
+    except config_mod.ConfigError:
+        same = False
+    if same:
+        return ""
+    from .lang import LANGS
+    return f" --lang {lang.code if LANGS[lang.code] == lang else lang.locale}"
+
+
+def list_locales() -> list[dict] | None:
+    """苹果能听的语言：[{locale, installed, dictation}]。识别程序没编译 / 太旧时返回 None。"""
+    try:
+        r = subprocess.run([str(paths.BIN / "asrd"), "--list"], timeout=30, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return json.loads(r.stdout)["locales"] if r.returncode == 0 else None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
 
 
@@ -102,7 +141,11 @@ def preflight(cfg: dict, file_mode: bool = False, no_overlay: bool = False, draf
     if (paths.BIN / "asrd").exists():
         ok = asr_pack_installed(cfg["asr"]["locale"])
         if ok is False:
-            errors.append("日语语音包没装。请先运行 livesubs setup（会下载苹果的日语语音包）")
+            msg = asr_pack_problem(cfg)
+            if cfg["profile"] == "realtime":        # 实时同传用不到语音包，只有断线退回时才要
+                warnings.append("实时同传能用，但万一断线就退不回普通识别，字幕会停：" + msg)
+            else:
+                errors.append(msg)
     if any(config_mod.model_name(cfg, n) == config_mod.MODEL_7B for n in names):
         warnings.append(procs.memory_warning_7b())
     return errors, warnings
@@ -139,7 +182,7 @@ def run_doctor(cfg: dict, gpt: bool = False, realtime: bool = False) -> int:
         local_names.append(name)
         line(msg is None, f"翻译模型 {name}" + ("" if msg is None else f"：{msg}"))
     pack = asr_pack_installed(cfg["asr"]["locale"])
-    line(pack, "苹果日语语音包", "运行 livesubs setup")
+    line(pack, f"苹果{config_mod.lang_of(cfg).name}语音包（配置里的语言）", "运行 livesubs setup")
     running = procs.engine_pid()
     for name in local_names:
         launch = cfg["backend"][name]["launch"]
